@@ -47,6 +47,7 @@ fun Browser.unlockCategory(c: TabCategory, then: () -> Unit = {}) {
     val name = c.id.value
     fun opened() {
         if (c.id !in unlockedCategories) unlockedCategories += c.id
+        loadAvailableTabs()
         then()
     }
     when (lockOf(c)) {

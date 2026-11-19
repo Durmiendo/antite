@@ -43,6 +43,17 @@ class BackupCipherTest {
         }
     }
 
+    // The text in the open before the header (how to open the file without the browser) is passed over, short or long.
+    @Test
+    fun aTextBeforeTheHeaderIsPassedOver() {
+        val plain = Random(3).nextBytes(5000)
+        for (text in listOf("x", "short", "# How to open\n" + "q".repeat(70_000))) {
+            val out = ByteArrayOutputStream()
+            BackupCipher.encrypt(out, "pw".toCharArray(), kdf, preamble = text.toByteArray()).use { it.write(plain) }
+            assertArrayEquals(text, plain, open(out.toByteArray(), "pw"))
+        }
+    }
+
     @Test
     fun wrongPasswordIsRejected() {
         val sealed = seal(Random(1).nextBytes(5000), "right")

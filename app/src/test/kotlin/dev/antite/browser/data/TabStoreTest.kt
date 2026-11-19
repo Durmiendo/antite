@@ -1,6 +1,14 @@
 package dev.antite.browser.data
 
+import dev.antite.keys.CategoryKeys
+import dev.antite.keys.Cipher256
+import dev.antite.keys.CoreKey
+import dev.antite.keys.KeyRing
+import dev.antite.keys.RealDisk
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -12,23 +20,40 @@ class TabStoreTest {
     val tmp = TemporaryFolder()
 
     private val warnings = ArrayList<String>()
-    private fun store() = TabStore(tmp.root) { m, _ -> warnings += m }
+    private val domain = CoreKey.random()
+    private val work = CategoryId("work")
+    private val keys by lazy { CategoryKeys(RealDisk(tmp.root), File(tmp.root, "history/keys"), { op -> op(domain) }, cipher = { Cipher256.AES }) }
+    // Names whose key cannot be had, as a locked category or a key ring waiting for its password.
+    private val locked = HashSet<String>()
+
+    private val device = object : TabStore.Device {
+        override fun seal(plain: ByteArray) = plain.map { (it.toInt() xor 0x5a).toByte() }.toByteArray()
+        override fun open(box: ByteArray) = seal(box)
+    }
+
+    private fun store() = TabStore(RealDisk(tmp.root), tmp.root, { n -> if (n in locked) throw KeyRing.LockedException() else keys.key(n) },
+        { Cipher256.XCHACHA }, device) { m, _ -> warnings += m }
+
+    private val all = listOf(HistoryStore.NONE, "work")
+
+    private fun onDisk(): String = tmp.root.walkTopDown().filter { it.isFile }.joinToString("\n") { String(it.readBytes(), Charsets.ISO_8859_1) }
 
     @Test
-    fun tabsComeBackAsTheyWere() {
+    fun tabsComeBackAsTheyWereAndNothingIsInTheOpen() {
         val a = Tab.create(false).apply {
-            url = "https://a.example/"; title = "A"; state = "{s}"; desktop = true; category = CategoryId("work"); container = ContainerId("c1"); lastUsed = 5
+            url = "https://a.example/"; title = "A"; state = "{s}"; desktop = true; category = work; container = ContainerId("c1"); lastUsed = 5
         }
         val b = Tab.create(false).apply { url = "https://b.example/" }
         val secret = Tab.create(true).apply { url = "https://private.example/" }
         store().apply { save(listOf(a, secret, b), b); flush() }
-        val loaded = store().load()
-        assertEquals(listOf(a.id, b.id), loaded.tabs.map { it.id })
+        assertFalse(onDisk().contains("example"))
+        val loaded = store().load(all)
+        assertEquals(listOf(a.id, b.id), loaded.tabs.map { it.tab.id })
+        assertEquals(listOf(0, 2), loaded.tabs.map { it.pos })
         assertEquals(b.id, loaded.selected)
-        val back = loaded.tabs[0]
-        assertEquals(listOf("https://a.example/", "A", "{s}", true, CategoryId("work"), ContainerId("c1"), 5L),
+        val back = loaded.tabs[0].tab
+        assertEquals(listOf("https://a.example/", "A", "{s}", true, work, ContainerId("c1"), 5L),
             listOf(back.url, back.title, back.state, back.desktop, back.category, back.container, back.lastUsed))
-        assertEquals(null, loaded.tabs[1].category)
     }
 
     @Test
@@ -36,19 +61,79 @@ class TabStoreTest {
         val n = Tab.create(false)
         val i = Tab.create(true)
         store().apply { save(listOf(n, i), i); flush() }
-        assertEquals(null, store().load().selected)
+        assertNull(store().load(all).selected)
     }
 
-    // A file that cannot be read is kept aside: starting fresh must not overwrite the only copy of the user's tabs.
+    // A category whose key is not there is neither read nor written over: its tabs wait for the key.
+    @Test
+    fun aLockedCategoryIsLeftAsItIs() {
+        val w = Tab.create(false).apply { url = "https://work.example/"; category = work }
+        store().apply { load(all); save(listOf(w), w); flush() }
+        locked += "work"
+        val s = store()
+        assertTrue(s.load(all).tabs.isEmpty())
+        s.save(emptyList(), null)
+        s.flush()
+        locked.clear()
+        assertEquals(listOf(w.id), s.load(all).tabs.map { it.tab.id })
+    }
+
+    @Test
+    fun picturesAreSealedAndBoundToTheirTab() {
+        val s = store()
+        val t = Tab.create(false)
+        s.writeThumb(HistoryStore.NONE, t.id, byteArrayOf(1, 2, 3))
+        assertArrayEquals(byteArrayOf(1, 2, 3), s.readThumb(HistoryStore.NONE, t.id))
+        val other = Tab.create(false)
+        File(tmp.root, "tabs/-/${t.id}.thumb").copyTo(File(tmp.root, "tabs/-/${other.id}.thumb"))
+        assertNull(s.readThumb(HistoryStore.NONE, other.id))
+    }
+
+    // The old file in the open moves category by category, with its pictures; it goes when the last tab has moved.
+    @Test
+    fun theOldFileMovesUnderTheKeysAndThenGoes() {
+        File(tmp.root, "tabs.json").writeText("""{"tabs":[{"id":11,"url":"https://home.example/"},
+            {"id":12,"url":"https://work.example/","category":"work"}],"selected":12}""")
+        File(tmp.root, "thumbs").mkdirs()
+        File(tmp.root, "thumbs/11.jpg").writeBytes(byteArrayOf(7))
+        File(tmp.root, "thumbs/12.jpg").writeBytes(byteArrayOf(8))
+        locked += "work"
+        val s = store()
+        assertEquals(listOf(TabId(11)), s.load(all).tabs.map { it.tab.id })
+        s.dropOldThumbs(listOf("work"))
+        assertArrayEquals(byteArrayOf(7), s.readThumb(HistoryStore.NONE, TabId(11)))
+        assertFalse(File(tmp.root, "thumbs/11.jpg").exists())
+        assertFalse(File(tmp.root, "thumbs/12.jpg").exists())
+        assertTrue(File(tmp.root, "tabs.json").exists())
+        locked.clear()
+        val more = s.load(all)
+        assertEquals(listOf(TabId(12)), more.tabs.map { it.tab.id })
+        assertEquals(TabId(12), more.selected)
+        assertFalse(File(tmp.root, "tabs.json").exists())
+        assertFalse(onDisk().contains("example"))
+    }
+
     @Test
     fun anUnreadableFileIsKeptAside() {
-        val broken = "{\"tabs\": [{\"id\": 1, \"url\": \"https://a.exa"
-        File(tmp.root, "tabs.json").writeText(broken)
+        File(tmp.root, "tabs").mkdirs()
+        File(tmp.root, "tabs/-.tabs").writeBytes(byteArrayOf(2, 9, 9, 9))
         val s = store()
-        assertTrue(s.load().tabs.isEmpty())
+        assertTrue(s.load(all).tabs.isEmpty())
         assertEquals(1, warnings.size)
         s.save(listOf(Tab.create(false)), null)
         s.flush()
-        assertEquals(broken, File(tmp.root, "tabs.json.bad").readText())
+        assertArrayEquals(byteArrayOf(2, 9, 9, 9), File(tmp.root, "tabs/-.tabs.bad").readBytes())
+    }
+
+    @Test
+    fun theLastTabIsKeptApartOnlyWhenAskedFor() {
+        val t = Tab.create(false).apply { url = "https://last.example/" }
+        store().apply { save(listOf(t), t, TabStore.Keep.This(t)); flush() }
+        assertEquals("https://last.example/", store().loadLast()?.url)
+        // Saved with no tab in memory after a lock: the one on the disk stays.
+        store().apply { save(emptyList(), null, TabStore.Keep.Same); flush() }
+        assertEquals("https://last.example/", store().loadLast()?.url)
+        store().apply { save(listOf(t), t, TabStore.Keep.None); flush() }
+        assertNull(store().loadLast())
     }
 }

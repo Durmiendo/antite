@@ -71,6 +71,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.antite.browser.Browser
+import dev.antite.browser.moveToCategory
 import dev.antite.browser.R
 import dev.antite.browser.Urls
 import dev.antite.browser.data.Tab

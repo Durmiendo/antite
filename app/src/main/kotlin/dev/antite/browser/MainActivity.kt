@@ -146,6 +146,7 @@ class MainActivity : ComponentActivity() {
             browser.engineNews.onResume()
             browser.defaultBrowser.check()
             browser.vaultAccess.relock()
+            browser.reenter()
             DownloadService.startWaiting(this)
             if (MediaService.playing) MediaService.update(this)
         }

@@ -1,7 +1,6 @@
 # Known breaches of the architecture rules (ArchTest). Only shrinks: a number is a ceiling.
 catch-all app/src/main/kotlin/dev/antite/browser/KeyActions.kt 1
 catch-all app/src/main/kotlin/dev/antite/browser/data/Crypto.kt 1
-catch-all app/src/main/kotlin/dev/antite/browser/data/TabStore.kt 2
 catch-all app/src/main/kotlin/dev/antite/browser/data/VaultShare.kt 1
 catch-all app/src/main/kotlin/dev/antite/browser/engine/EngineInstaller.kt 1
 catch-all app/src/main/kotlin/dev/antite/browser/engine/EngineSetupActivity.kt 2
@@ -10,7 +9,6 @@ catch-all app/src/main/kotlin/dev/antite/browser/engine/Sources.kt 1
 catch-all app/src/main/kotlin/dev/antite/browser/service/DownloadService.kt 1
 catch-all app/src/main/kotlin/dev/antite/browser/service/Downloads.kt 1
 catch-all app/src/main/kotlin/dev/antite/browser/transfer/TransferActivity.kt 2
-catch-all app/src/main/kotlin/dev/antite/browser/ui/SettingsScreen.kt 1
 catch-all engine-gecko/src/main/kotlin/dev/antite/engine/gecko/GeckoEngine.kt 4
 catch-all engine-gecko/src/main/kotlin/dev/antite/engine/gecko/GeckoEngineView.kt 1
 catch-all engine-gecko/src/main/kotlin/dev/antite/engine/gecko/GeckoTab.kt 1
@@ -40,11 +38,8 @@ logic-ui app/src/main/kotlin/dev/antite/browser/data/TabModel.kt androidx.compos
 logic-ui app/src/main/kotlin/dev/antite/browser/data/TabModel.kt androidx.compose.runtime.mutableStateOf
 logic-ui app/src/main/kotlin/dev/antite/browser/data/TabModel.kt androidx.compose.runtime.setValue
 logic-ui engine-api/src/main/kotlin/dev/antite/engine/Engine.kt android.view.View
-size app/src/main/kotlin/dev/antite/browser/Browser.kt 686
+size app/src/main/kotlin/dev/antite/browser/Browser.kt 679
 size app/src/main/kotlin/dev/antite/browser/ui/BrowserScreen.kt 717
-size app/src/main/kotlin/dev/antite/browser/ui/SettingsScreen.kt 433
 size engine-gecko/src/main/kotlin/dev/antite/engine/gecko/GeckoEngine.kt 625
-ui-storage app/src/main/kotlin/dev/antite/browser/ui/SettingsScreen.kt dev.antite.keys.BackupCipher
-ui-storage app/src/main/kotlin/dev/antite/browser/ui/SettingsScreen.kt dev.antite.keys.WrongPasswordException
 ui-storage app/src/main/kotlin/dev/antite/browser/ui/SettingsVault.kt dev.antite.keys.Cipher256
 ui-storage app/src/main/kotlin/dev/antite/browser/ui/SettingsVault.kt dev.antite.keys.KeyRing

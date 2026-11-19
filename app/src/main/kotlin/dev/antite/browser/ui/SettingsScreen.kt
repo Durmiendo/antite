@@ -1,7 +1,6 @@
 package dev.antite.browser.ui
 
 import android.content.Intent
-import android.provider.DocumentsContract
 import androidx.annotation.DrawableRes
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -19,7 +18,6 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.lifecycle.lifecycleScope
 import dev.antite.browser.Auth
 import dev.antite.browser.Browser
 import dev.antite.browser.BuildConfig
@@ -28,20 +26,16 @@ import dev.antite.browser.FormField
 import dev.antite.browser.Overlay
 import dev.antite.browser.R
 import dev.antite.browser.UiDialog
+import dev.antite.browser.exportAll
+import dev.antite.browser.importAll
 import dev.antite.browser.Urls
 import dev.antite.browser.data.CustomValues
 import dev.antite.browser.data.Option
 import dev.antite.browser.data.Options
-import dev.antite.browser.data.Secure
 import dev.antite.browser.data.TabsPage
 import dev.antite.browser.l10n.T
 import dev.antite.browser.service.Downloads
-import dev.antite.keys.BackupCipher
-import dev.antite.keys.WrongPasswordException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 internal class Page(val title: String, val content: @Composable (Nav) -> Unit)
 
@@ -323,59 +317,6 @@ internal fun transferPage(b: Browser) = SettingsPage(T.settingsTransfer) {
     }
     action(T.transferImport, T.transferImportSummary, "row:import") { importAll(b) }
     note(T.transferNote)
-}
-
-internal fun exportAll(b: Browser) {
-    val name = "antite-" + java.time.LocalDate.now() + ".antite"
-    b.activity.createDocument(name, "application/octet-stream") { uri ->
-        if (uri == null) return@createDocument
-        var started = false
-        b.show(UiDialog.Form(T.transferFilePassword, T.transferFilePasswordNote, listOf(
-            FormField(T.promptPassword, kind = FormField.Kind.PASSWORD),
-            FormField(T.transferRepeatPassword, kind = FormField.Kind.PASSWORD),
-        ), T.transferExportAction, { v ->
-            when {
-                v[0].isEmpty() -> b.toast(T.transferEnterPassword).let { false }
-                v[0] != v[1] -> b.toast(T.transferPasswordsDiffer).let { false }
-                else -> {
-                    started = true
-                    b.startTransfer(true, uri, v[0].toCharArray())
-                    true
-                }
-            }
-        }, onDismiss = {
-            if (!started) try { DocumentsContract.deleteDocument(b.activity.contentResolver, uri) } catch (e: java.io.IOException) { false }
-        }))
-    }
-}
-
-internal fun importAll(b: Browser) = b.activity.openDocument(listOf("application/octet-stream")) { uri ->
-    if (uri == null) return@openDocument
-    b.show(UiDialog.Form(T.transferPasswordOfFile, null, listOf(FormField(T.promptPassword, kind = FormField.Kind.PASSWORD)), T.actionNext, { v ->
-        val password = v[0].toCharArray()
-        b.activity.lifecycleScope.launch {
-            val error = withContext(Dispatchers.Default) {
-                try {
-                    b.activity.contentResolver.openInputStream(uri)!!.use { BackupCipher.decrypt(it, password, Secure.Argon2).read() }
-                    null
-                } catch (e: WrongPasswordException) {
-                    T.transferWrongPassword
-                } catch (e: Exception) {
-                    T.transferNotABackup
-                }
-            }
-            if (error != null) {
-                password.fill(' ')
-                return@launch b.toast(error)
-            }
-            b.show(UiDialog.Message(T.transferReplaceTitle,
-                T.transferReplaceText,
-                buttons = listOf(DialogButton(T.actionCancel) { password.fill(' ') },
-                    DialogButton(T.transferImportAction) { b.startTransfer(false, uri, password) }),
-                onDismiss = { password.fill(' ') }))
-        }
-        true
-    }))
 }
 
 internal fun homeSummary(b: Browser) =

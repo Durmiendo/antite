@@ -60,10 +60,11 @@ object DataTransfer {
         context: Context, root: File, out: OutputStream, password: CharArray, ring: KeyRing = Secure.ring(context),
         disk: Disk = Secure.disk(context), progress: (Progress) -> Unit,
     ) = locked(disk, root).use {
-        val files = collect(disk, root).filter { (rel, _) -> !isEngine(rel) }
+        // The last tab is sealed by this phone's key store: of no use in a backup.
+        val files = collect(disk, root).filter { (rel, _) -> !isEngine(rel) && rel != "files/tabs/last.tab" }
         val total = files.sumOf { (_, f) -> if (disk.isDirectory(f)) 0L else disk.length(f) }
         var done = 0L
-        val sealed = BackupCipher.encrypt(out, password, Secure.Argon2, Secure.cipher(context))
+        val sealed = BackupCipher.encrypt(out, password, Secure.Argon2, Secure.cipher(context), BackupNotes.text(context).toByteArray())
         ZipOutputStream(sealed).use { zip ->
             zip.putNextEntry(ZipEntry(MANIFEST))
             zip.write(JSONObject()

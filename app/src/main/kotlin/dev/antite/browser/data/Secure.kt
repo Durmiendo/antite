@@ -115,6 +115,15 @@ object Secure {
 
     object AuthKeystore : KeystoreKeys(true)
 
+    // The one tab shown before the key ring's password, when the user chose so: under a device key without a password.
+    object LastTab : TabStore.Device {
+        private const val ALIAS = "antite-last-tab"
+
+        override fun seal(plain: ByteArray) = Keystore.wrap(ALIAS, plain)
+
+        override fun open(box: ByteArray) = Keystore.unwrap(ALIAS, box)
+    }
+
     // The ring of a locked category: its one data key under the device unlock, a password of its own, or both.
     fun categoryRing(context: Context, name: String, dir: File) = KeyRing(disk(context), dir, AuthKeystore, Argon2,
         prefix = "antite-category-$name", cipher = { cipher(context) }, domains = listOf(CategoryKeys.DATA), first = listOf(CategoryKeys.DATA))

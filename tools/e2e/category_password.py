@@ -114,11 +114,22 @@ def main():
         if len(rings) != 1 or len(gone) != 1 or gone.pop().removeprefix("category-").removesuffix(".key") != rings.pop().removeprefix("locked-"):
             d.fail(f"the key did not move into a ring: {sorted(before)} -> {sorted(after)}")
 
+        # The process was restarted above: the locked category's tabs are not read until it opens, so the browser
+        # shows another tab and the category is opened from the switcher.
         print("3. after leaving the browser a wrong password is refused, the right one opens the tabs")
         d.shell("input keyevent HOME")
         time.sleep(2)
         d.shell(f"am start -n {PACKAGE}/.MainActivity")
-        time.sleep(2)
+        d.wait("Меню", timeout=60, exact=True)
+        if d.find(TITLE) is not None:
+            d.fail("a tab of the locked category is shown before its password")
+        open_switcher(d)
+        d.tap(NAME, exact=True)
+        time.sleep(1)
+        if d.find("Разблокировать", exact=True) is None:
+            d.wait("Пароль", timeout=10, exact=True)
+            d.shell("input keyevent 4")
+            time.sleep(1)
         d.wait(LOCKED, exact=True)
         d.tap("Разблокировать", exact=True)
         password_dialog(d, "wrong" + PASSWORD)
@@ -127,6 +138,8 @@ def main():
         d.shell("input keyevent 4")
         time.sleep(0.8)
         d.tap("OK", exact=True)
+        d.wait(TITLE, timeout=30)
+        d.tap(TITLE)
         d.wait("page", timeout=30, exact=True)
         if d.find(LOCKED, exact=True) is not None:
             d.fail("still locked after the password")

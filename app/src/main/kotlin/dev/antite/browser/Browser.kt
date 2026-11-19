@@ -82,7 +82,7 @@ class Browser(val activity: MainActivity, val engine: Engine) {
     val vault = Vault.get(activity)
     val perms = SitePerms(activity, prefs, engine)
     val icons = IconCache(activity, engine) { prefs.bool("siteIcons", true) }
-    private val store = TabStore(activity)
+    internal val store = TabStore(Secure.disk(activity), activity.filesDir, { categoryKeys.key(it) }, { Secure.cipher(activity) }, Secure.LastTab)
     val downloads = Downloads(this)
     val engineNews = EngineNews(this)
     internal val media = MediaPlayback(activity)
@@ -91,7 +91,7 @@ class Browser(val activity: MainActivity, val engine: Engine) {
 
     val tabs = mutableStateListOf<Tab>()
     var current by mutableStateOf<Tab?>(null)
-        private set
+        internal set
     val mediaVault = MediaVault.get(activity)
     val containers = Containers(prefs)
 
@@ -265,10 +265,7 @@ class Browser(val activity: MainActivity, val engine: Engine) {
     fun restore() {
         reconcileCategoryLocks()
         activity.lifecycleScope.launch { moveOldHistory() }
-        val loaded = store.load()
-        tabs.addAll(loaded.tabs)
-        val sel = tabs.firstOrNull { it.id == loaded.selected } ?: tabs.lastOrNull()
-        if (sel != null) switchTo(sel)
+        restoreTabs()
     }
 
     // Tabs behind a lock are not counted anywhere: the count would tell how many there are.
@@ -360,7 +357,7 @@ class Browser(val activity: MainActivity, val engine: Engine) {
         if (t === current) engineView?.show(null)
         t.engineTab?.close()
         t.engineTab = null
-        store.deleteThumb(t.id)
+        store.deleteThumb(t)
         if (!t.incognito && !Urls.isBlank(t.url)) {
             val url = t.url
             val title = t.title
@@ -394,7 +391,7 @@ class Browser(val activity: MainActivity, val engine: Engine) {
 
     fun saveNow() {
         main.removeCallbacks(saveTask)
-        store.save(tabs, current)
+        store.save(tabs, current, lastToKeep())
     }
 
     fun captureThumb(t: Tab?) {
@@ -505,12 +502,6 @@ class Browser(val activity: MainActivity, val engine: Engine) {
         }
     }
 
-    fun moveToCategory(t: Tab, category: CategoryId?) {
-        if (t.incognito) return
-        t.category = category
-        scheduleSave()
-    }
-
     // The page of the current tab in a new tab of another container (null: of none).
     fun openInContainer(c: TabContainer?) {
         val t = current ?: return
@@ -529,6 +520,7 @@ class Browser(val activity: MainActivity, val engine: Engine) {
     fun deleteCategory(c: TabCategory) {
         tabs.filter { it.category == c.id }.forEach { it.category = null }
         categories.delete(c)
+        store.forget(c.id.value)
         if (switcherPage == TabsPage.Of(c.id)) switcherPage = TabsPage.All
         scheduleSave()
         activity.lifecycleScope.launch {
@@ -618,7 +610,8 @@ class Browser(val activity: MainActivity, val engine: Engine) {
         overlay = Overlay.NONE
     }
 
-    fun showSwitcher() {
+    fun showSwitcher(asked: Boolean = false) {
+        if (!asked && !ring.unlocked) return askPassword(T.keysUnlock, { showSwitcher(true) }, { showSwitcher(true) })
         captureThumb(current)
         main.postDelayed({
             val c = current

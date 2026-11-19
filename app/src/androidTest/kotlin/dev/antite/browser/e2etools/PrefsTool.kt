@@ -41,7 +41,6 @@ class PrefsTool {
     fun noTabs() {
         assumeTrue("run only from e2e scripts with -e tabs none", InstrumentationRegistry.getArguments().getString("tabs") == "none")
         val files = InstrumentationRegistry.getInstrumentation().targetContext.filesDir
-        File(files, "tabs.json").delete()
-        File(files, "thumbs").deleteRecursively()
+        File(files, "tabs").deleteRecursively()
     }
 }

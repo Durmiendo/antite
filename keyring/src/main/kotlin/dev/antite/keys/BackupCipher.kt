@@ -12,7 +12,8 @@ import javax.crypto.spec.PBEKeySpec
 
 class WrongPasswordException : IOException("wrong password or damaged file")
 
-// The backup file. Version 3 is sealed in the key core with the cipher named in its header and the whole 64-byte
+// The backup file. It may start with a text in the open (how to open the file without the browser), ended by a zero
+// byte; the header follows it. Version 3 is sealed in the key core with the cipher named in its header and the whole 64-byte
 // Argon2id key; versions 2 (Argon2id, AES-256-GCM) and 1 (PBKDF2, AES-256-GCM) are only read, also through the core.
 object BackupCipher {
     private val MAGIC = "ANTITEBK".toByteArray(Charsets.US_ASCII)
@@ -50,7 +51,10 @@ object BackupCipher {
         }
     }
 
-    fun encrypt(out: OutputStream, password: CharArray, kdf: KeyRing.Kdf, cipher: Cipher256 = Cipher256.XCHACHA): Writer {
+    private const val MAX_PREAMBLE = 1 shl 20
+
+    fun encrypt(out: OutputStream, password: CharArray, kdf: KeyRing.Kdf, cipher: Cipher256 = Cipher256.XCHACHA, preamble: ByteArray = ByteArray(0)): Writer {
+        require(0.toByte() !in preamble && preamble.size < MAX_PREAMBLE) { "the text before the header holds no zero byte" }
         val salt = Ciphers.randomBytes(16)
         val nonceBase = Ciphers.randomBytes(8)
         val p = params
@@ -58,6 +62,7 @@ object BackupCipher {
             .putInt(p.iterations).putInt(p.memoryKib).put(p.parallelism.toByte()).put(salt).put(nonceBase).array()
         val key = derive(kdf, password, salt, p)
         try {
+            if (preamble.isNotEmpty()) out.write(preamble + 0.toByte())
             out.write(header)
         } catch (e: Throwable) {
             key.close()
@@ -71,6 +76,18 @@ object BackupCipher {
         val start = ByteArray(9)
         try {
             data.readFully(start)
+            if (!start.copyOf(8).contentEquals(MAGIC)) {
+                val zero = start.indexOf(0.toByte())
+                if (zero < 0) {
+                    var skipped = start.size
+                    while (data.readByte() != 0.toByte()) if (++skipped > MAX_PREAMBLE) throw IOException("not an Antite backup")
+                    data.readFully(start)
+                } else {
+                    val kept = start.size - zero - 1
+                    System.arraycopy(start, zero + 1, start, 0, kept)
+                    data.readFully(start, kept, start.size - kept)
+                }
+            }
         } catch (e: EOFException) {
             throw IOException("not an Antite backup")
         }

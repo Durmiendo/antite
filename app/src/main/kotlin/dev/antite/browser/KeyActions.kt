@@ -54,6 +54,7 @@ fun Browser.askPassword(title: String, then: () -> Unit, cancelled: () -> Unit =
             if (e == null) {
                 mediaVault.open()
                 moveCipher()
+                loadAvailableTabs()
                 then()
             }
         }
@@ -70,6 +71,7 @@ fun Browser.unlockSecrets(reason: String, ok: () -> Unit, cancelled: () -> Unit 
 // With a password the keys go when the vault locks: the vault is closed and every data key is wiped.
 fun Browser.lockKeys() {
     if (!ring.mode.usesPassword) return
+    dropTabsForLock()
     mediaVault.close()
     history.close()
     categoryKeys.lock()
@@ -126,6 +128,7 @@ private fun Browser.recryptAll(c: Cipher256, done: (error: String?, complete: Bo
             kotlinx.coroutines.runBlocking { vault.io { recrypt() } }
             categoryKeys.rewrap()
             history.recrypt()
+            store.recrypt()
             if (ring.needsRewrap()) ring.rewrap()
             left = !mediaVault.opened || mediaVault.waitsForCipher(c)
         }) { e -> done(e, e == null && !left) }

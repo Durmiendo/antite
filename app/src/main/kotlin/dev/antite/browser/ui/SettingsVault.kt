@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import dev.antite.browser.Browser
+import dev.antite.browser.LockedStart
 import dev.antite.browser.FormField
 import dev.antite.browser.changePassword
 import dev.antite.browser.data.Options
@@ -96,6 +97,25 @@ internal fun keysPage(b: Browser) = SettingsPage(T.keysTitle) { nav ->
         }
     }
     if (b.ring.mode.usesPassword) action(T.keysPasswordChange, null, "keys:password") { b.changePassword() }
+    if (b.ring.mode.usesPassword) {
+        mark(T.keysLockedStart, T.keysLockedStartInfo, "keys:start")
+        item(key = "keys:start") {
+            Marked("keys:start") {
+                val names = listOf(T.keysLockedStartPassword, T.keysLockedStartLast, T.keysLockedStartNew)
+                var at by remember { mutableIntStateOf(b.prefs.int(LockedStart.PREF, LockedStart.PASSWORD)) }
+                SettingRow(T.keysLockedStart, names.getOrElse(at) { names[0] }, info = T.keysLockedStartInfo, onClick = {
+                    nav.push(T.keysLockedStart) { n ->
+                        RadioPage(b, n, T.keysLockedStart, names, { at }) { i ->
+                            n.pop {}
+                            at = i
+                            b.prefs.edit { putInt(LockedStart.PREF, i) }
+                            b.saveNow()
+                        }
+                    }
+                })
+            }
+        }
+    }
     mark(T.keysCipher, T.keysCipherInfo, "keys:cipher")
     item(key = "keys:cipher") {
         Marked("keys:cipher") {
