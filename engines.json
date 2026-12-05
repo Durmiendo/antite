@@ -1,22 +1,22 @@
 {
   "format": 1,
-  "serial": 1796484971,
-  "published": "2026-12-05T15:36:11Z",
-  "expires": 1799076971,
+  "serial": 1796486274,
+  "published": "2026-12-05T15:57:54Z",
+  "expires": 1799078274,
   "engines": [
     {
       "id": "gecko-release",
       "type": "gecko",
       "api": 4,
       "channel": "release",
-      "version": "161.0.20261130185826",
+      "version": "161.0.20261130185826.2",
       "minShell": 18,
       "adapter": {
         "url": [
-          "https://github.com/Durmiendo/antite/releases/download/engine-161.0.20261130185826/gecko-161.0.20261130185826-adapter.zip"
+          "https://github.com/Durmiendo/antite/releases/download/engine-161.0.20261130185826.2/gecko-161.0.20261130185826.2-adapter.zip"
         ],
-        "size": 639688,
-        "sha256": "8933b5d6b3f5565ef890eb9051c9b0d60764f35ea605bf1a2acfa49e1cc01f14"
+        "size": 639679,
+        "sha256": "a975bf1a2174209f6cbd54317b469fa0e82d3b40ef1b058aeb37670ff8ae8b3b"
       },
       "upstream": {
         "arm64-v8a": {
