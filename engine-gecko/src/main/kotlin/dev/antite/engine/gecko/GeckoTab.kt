@@ -241,7 +241,7 @@ internal class GeckoTab(
                 callbacks.onSecurityChange(
                     SecurityInfo(
                         info.isSecure,
-                        info.host ?: "",
+                        info.host,
                         info.certificate?.issuerX500Principal?.name ?: "",
                     ),
                 )

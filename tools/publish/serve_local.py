@@ -70,7 +70,8 @@ def main():
         "format": 1, "serial": int(time.time()), "expires": int(time.time()) + 86400,
         "engines": [{
             "id": "gecko-release", "type": "gecko", "api": int(prop("engineApi")), "channel": "release",
-            "version": version, "minShell": 1, "adapter": entry(a.port, "/adapter.zip", files["/adapter.zip"]),
+            "version": version, "minShell": int(prop("engineMinShell")),
+            "adapter": entry(a.port, "/adapter.zip", files["/adapter.zip"]),
             "upstream": {abi: entry(a.port, f"/{abi}.aar", files[f"/{abi}.aar"]) for abi in ABIS},
         }],
     }

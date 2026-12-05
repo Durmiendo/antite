@@ -68,7 +68,7 @@ def engine_pages(port):
         "expires": int(time.time()) + 30 * 86400,
         "engines": [{
             "id": "gecko-release", "type": "gecko", "api": int(prop("engineApi")), "channel": "release",
-            "version": version, "minShell": 1,
+            "version": version, "minShell": int(prop("engineMinShell")),
             "adapter": artifact(port, "/adapter.zip", adapter),
             "upstream": {abi: artifact(port, "/engine.aar", aar) for abi in ("x86_64", "arm64-v8a", "armeabi-v7a")},
         }],

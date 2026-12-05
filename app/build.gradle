@@ -111,7 +111,7 @@ dependencies {
     implementation 'org.jetbrains.kotlin:kotlin-stdlib:2.4.21'
     implementation 'androidx.annotation:annotation:1.11.0'
     implementation 'androidx.annotation:annotation-experimental:1.6.0'
-    implementation 'androidx.collection:collection:1.6.0'
+    implementation 'androidx.collection:collection:1.7.0'
     implementation 'androidx.core:core:1.19.1'
     implementation 'androidx.lifecycle:lifecycle-common:2.11.0'
     implementation 'androidx.lifecycle:lifecycle-process:2.11.0'

@@ -197,13 +197,15 @@ def main():
         upstream[abi] = artifact([url], aars[abi])
 
     print("3. manifest against the shell")
-    # Shells that already run this engine API keep getting engines; only new Android components raise the bar.
-    min_shell = previous["minShell"] if previous and previous["api"] == api else shell_version_code()
+    # Keep the declared floor and the floor of the previous release on this API.
+    min_shell = int(prop("engineMinShell"))
+    if previous and previous["api"] == api:
+        min_shell = max(min_shell, previous["minShell"])
     declared = components(shell_aar())
     for abi in ABIS:
         extra = components(aars[abi]) - declared
         if extra:
-            min_shell = shell_version_code() + 1
+            min_shell = max(min_shell, shell_version_code() + 1)
             print(f"   {abi} needs a new shell (versionCode {min_shell}), not declared in it:")
             for e in sorted(extra):
                 print("     ", e)
