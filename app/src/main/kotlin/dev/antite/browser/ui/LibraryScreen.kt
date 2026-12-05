@@ -45,6 +45,7 @@ import dev.antite.browser.Urls
 import dev.antite.browser.data.CategoryId
 import dev.antite.browser.data.Db
 import dev.antite.browser.data.Entry
+import dev.antite.browser.data.HistoryStore
 import dev.antite.browser.l10n.T
 import dev.antite.browser.restoreClosed
 import dev.antite.browser.service.Downloads
@@ -73,7 +74,7 @@ fun LibraryScreen(b: Browser, shown: Boolean) {
         when (k) {
             LibraryKind.HISTORY -> b.historyOr(emptyList()) { list(b.historyCategories(), f, 2000) }
             LibraryKind.BOOKMARKS -> bookmarks(f)
-            LibraryKind.CLOSED -> closed(f)
+            LibraryKind.CLOSED -> b.closedTabs.list(b.historyCategories(), f)
             LibraryKind.DOWNLOADS -> downloads(f)
         }
     }
@@ -81,7 +82,8 @@ fun LibraryScreen(b: Browser, shown: Boolean) {
         for (k in LibraryKind.entries) if (k !in lists) lists[k] = load(k, "")
     }
     val scope = b.historyScope
-    val scopeLocked = kind == LibraryKind.HISTORY && b.categoryLocked(scope)
+    val scoped = kind == LibraryKind.HISTORY || kind == LibraryKind.CLOSED
+    val scopeLocked = scoped && b.categoryLocked(scope)
     LaunchedEffect(kind, filter, reload, downloadsRevision, shown, scope, scopeLocked) {
         if (!shown && kind in lists) return@LaunchedEffect
         if (filter.isEmpty()) {
@@ -129,7 +131,7 @@ fun LibraryScreen(b: Browser, shown: Boolean) {
 
     fun open(e: Entry, newTab: Boolean) {
         when (kind) {
-            LibraryKind.CLOSED -> b.restoreClosed(e.id, e.url ?: return, e.title, e.extra)
+            LibraryKind.CLOSED -> b.restoreClosed(e.id)
             LibraryKind.DOWNLOADS -> b.downloads.open(e)
             else -> {
                 b.overlay = dev.antite.browser.Overlay.NONE
@@ -158,7 +160,7 @@ fun LibraryScreen(b: Browser, shown: Boolean) {
             LibraryKind.CLOSED -> listOf(
                 DialogButton(T.actionRestore) { open(e, false) },
                 DialogButton(T.actionCopyLink) { b.activity.copy(e.url ?: "") },
-                DialogButton(T.libraryRemoveFromList) { change { deleteClosed(e.id) } },
+                DialogButton(T.libraryRemoveFromList) { change { b.closedTabs.take(e.id) } },
             )
             LibraryKind.DOWNLOADS -> if (Downloads.loading(e)) listOf(
                 DialogButton(T.libraryCancelDownload) { b.downloads.cancel(e) },
@@ -174,7 +176,7 @@ fun LibraryScreen(b: Browser, shown: Boolean) {
 
     fun clearAll() = when (kind) {
         LibraryKind.HISTORY -> b.confirm(T.libraryClearHistory, T.actionDelete) { change { b.eraseHistory(b.historyCategories()) } }
-        LibraryKind.CLOSED -> change { clearClosed() }
+        LibraryKind.CLOSED -> change { b.closedTabs.clear(b.historyCategories()) }
         LibraryKind.DOWNLOADS -> b.confirm(T.libraryClearDownloads, T.actionClear) {
             change { clearDownloads() }
         }
@@ -186,7 +188,7 @@ fun LibraryScreen(b: Browser, shown: Boolean) {
             if (kind != LibraryKind.BOOKMARKS) TextButton(onClick = ::clearAll) { Text(T.actionClear, color = p.accent) }
         }) {
             item { SearchField(filter) { filter = it } }
-            if (kind == LibraryKind.HISTORY && b.categories.list.isNotEmpty()) item { HistoryScope(b) }
+            if (scoped && b.categories.list.isNotEmpty()) item { HistoryScope(b) }
             if (scopeLocked) b.categories.byId(scope)?.let { note(T.categoryLocked(name = it.name)) }
             else if (loaded && items.isEmpty()) note(empty)
             if (kind == LibraryKind.DOWNLOADS && b.prefs.int("dlLayout", 0) == 1) {
@@ -209,7 +211,7 @@ fun LibraryScreen(b: Browser, shown: Boolean) {
                         if (kind == LibraryKind.DOWNLOADS) Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
                             MediaThumb(b, e, Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)), 80) { Ico(icon) }
                         } else {
-                            val bmp = b.icons.get(host)
+                            val bmp = b.icons.get(e.extra?.takeIf { scoped } ?: HistoryStore.NONE, host)
                             if (bmp != null) SiteIcon(bmp, host, 24) else Ico(icon)
                         }
                     },

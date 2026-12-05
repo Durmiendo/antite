@@ -40,8 +40,10 @@ tasks.register('adapterPackage') {
     def sdkDir = androidComponents.sdkComponents.sdkDirectory
     def buildToolsVersion = android.buildToolsVersion
     def api = engineApi
+    def minShell = engineMinShell
     inputs.file(aar)
     inputs.files(geckoAar)
+    inputs.property('minShell', minShell)
     outputs.file(out)
     doLast {
         def w = work.get().asFile
@@ -62,7 +64,7 @@ tasks.register('adapterPackage') {
         def log = p.inputStream.text
         if (p.waitFor() != 0) throw new GradleException("d8 failed:\n$log")
         def json = groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson([
-            type: 'gecko', api: api as int, version: version, minShell: 1,
+            type: 'gecko', api: api as int, version: version, minShell: minShell as int,
             factory: 'dev.antite.engine.gecko.GeckoEngineFactory',
         ]))
         def zipFile = out.get().asFile

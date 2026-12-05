@@ -107,7 +107,7 @@ internal fun Browser.onPrompt(t: Tab, p: Prompt) {
             var chosen = false
             show(UiDialog.Items(T.uploadFrom, listOf(
                 DialogButton(T.uploadFromDevice) { chosen = true; pickDeviceFiles(p) },
-                DialogButton(T.vaultTitle) { chosen = true; vaultAccess.unlock { pickVaultFiles(p) } },
+                DialogButton(T.vaultTitle) { chosen = true; vaultAccess.unlock(cancelled = p::dismiss) { pickVaultFiles(p) } },
             ), onDismiss = { if (!chosen) p.dismiss() }))
         }
         is Prompt.SaveLogin -> AutofillPrompts.saveLogin(this, p)
@@ -123,7 +123,7 @@ internal fun Browser.onPrompt(t: Tab, p: Prompt) {
     }
 }
 
-private fun Browser.pickDeviceFiles(p: Prompt.File) = activity.pickFiles(p.mimeTypes, p.multiple) { uris ->
+private fun Browser.pickDeviceFiles(p: Prompt.File, source: UploadSource? = null) = activity.pickFiles(p.mimeTypes, p.multiple, source) { uris ->
     if (uris.isNullOrEmpty()) p.dismiss() else p.confirm(uris)
 }
 
@@ -136,24 +136,25 @@ private fun Browser.pickVaultFiles(p: Prompt.File) {
         return p.dismiss()
     }
     var chosen = false
-    fun send(items: List<dev.antite.browser.data.MediaVault.Item>) {
+    show(UiDialog.VaultFiles(fits, mediaVault.folders, p.multiple, onSource = { source ->
         chosen = true
-        if (items.isEmpty()) return p.dismiss()
-        activity.lifecycleScope.launch { p.confirm(Uploads.fromVault(activity, mediaVault, items)) }
-    }
-    if (p.multiple) show(UiDialog.Checks(T.vaultTitle, fits.map { it.name }, fits.map { false }, T.actionConfirm,
-        { checked -> send(fits.filterIndexed { i, _ -> checked[i] }) }, { if (!chosen) p.dismiss() }))
-    else show(UiDialog.Items(T.vaultTitle, fits.map { item -> DialogButton(item.name) { send(listOf(item)) } },
-        { if (!chosen) p.dismiss() }))
+        pickDeviceFiles(p, source)
+    }, onPick = { items ->
+        chosen = true
+        if (!vaultAccess.open) p.dismiss() else activity.lifecycleScope.launch {
+            val uris = Uploads.fromVault(activity, mediaVault, items)
+            if (uris.isEmpty()) p.dismiss() else p.confirm(uris)
+        }
+    }, onDismiss = { if (!chosen) p.dismiss() }))
 }
 
 // An accept entry: a MIME type, a wildcard like image/*, or an extension like .pdf.
 private fun accepts(accept: String, item: dev.antite.browser.data.MediaVault.Item): Boolean {
     val a = accept.trim().lowercase()
     return when {
-        a.startsWith(".") -> item.name.lowercase().endsWith(a)
-        a.endsWith("/*") -> item.mime.startsWith(a.dropLast(1))
         a == "*/*" || a.isEmpty() -> true
+        a.startsWith(".") -> item.name.lowercase().endsWith(a)
+        a.endsWith("/*") -> item.mime.startsWith(a.dropLast(1), ignoreCase = true)
         else -> item.mime.equals(a, true)
     }
 }

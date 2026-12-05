@@ -9,12 +9,14 @@ import dev.antite.browser.lang.catching
 import dev.antite.browser.l10n.T
 import dev.antite.browser.transfer.BackupNotes
 import dev.antite.keys.BackupCipher
+import dev.antite.keys.KeyRing
 import dev.antite.keys.SyllablePhrase
 import dev.antite.keys.WrongPasswordException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.io.InputStream
 
 // Export and import of all the data (TransferActivity does the work). The file's password is the user's own or one of
 // syllables made here; QA.md, how to open the file without the browser, can be saved next to it.
@@ -108,6 +110,10 @@ internal fun backupPassword(typed: String): CharArray =
         else -> typed.toCharArray()
     }
 
+internal fun checkBackupPassword(input: InputStream, password: CharArray, kdf: KeyRing.Kdf) {
+    input.use { source -> BackupCipher.decrypt(source, password, kdf).use { it.read() } }
+}
+
 internal fun importAll(b: Browser) = b.activity.openDocument(listOf("application/octet-stream")) { uri ->
     if (uri == null) return@openDocument
     b.show(UiDialog.Form(T.transferPasswordOfFile, null, listOf(FormField(T.promptPassword, kind = FormField.Kind.PASSWORD)), T.actionNext, { v ->
@@ -115,7 +121,7 @@ internal fun importAll(b: Browser) = b.activity.openDocument(listOf("application
         b.activity.lifecycleScope.launch {
             val error = withContext(Dispatchers.Default) {
                 catching {
-                    b.activity.contentResolver.openInputStream(uri)!!.use { BackupCipher.decrypt(it, password, Secure.Argon2).read() }
+                    checkBackupPassword(b.activity.contentResolver.openInputStream(uri)!!, password, Secure.Argon2)
                 }.exceptionOrNull()?.let { if (it is WrongPasswordException) T.transferWrongPassword else T.transferNotABackup }
             }
             if (error != null) {

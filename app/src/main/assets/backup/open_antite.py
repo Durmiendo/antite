@@ -274,6 +274,9 @@ def main():
     for d, ext in ((hist_dir, ".log"), (tabs_dir, ".tabs")):
         if os.path.isdir(d):
             names |= {f[:-len(ext)] for f in os.listdir(d) if f.endswith(ext)}
+    protected_dir = os.path.join(files, "files", "protected-history")
+    if os.path.isdir(protected_dir):
+        names.update(os.listdir(protected_dir))
     for name in sorted(names):
         box = read("files/history/keys/category-%s.key" % name)
         if box is None or "history" not in keys:
@@ -281,8 +284,15 @@ def main():
             continue
         ck = unbox(keys["history"], box, name.encode())
         log = read("files/history/%s.log" % name)
+        log_key = ck
+        protected = "files/protected-history/%s/" % name
+        generation = read(protected + "current")
+        if generation is not None:
+            prefix = protected + generation.decode("ascii")
+            log = read(prefix + ".log")
+            log_key = unbox(ck, read(prefix + ".key"), ("history/" + name).encode())
         if log is not None:
-            write(os.path.join(data, "history", name + ".json"), json.dumps(history_of(read_log(log, ck)), ensure_ascii=False, indent=1))
+            write(os.path.join(data, "history", name + ".json"), json.dumps(history_of(read_log(log, log_key)), ensure_ascii=False, indent=1))
         tabs = read("files/tabs/%s.tabs" % name)
         if tabs is not None:
             write(os.path.join(data, "tabs", name + ".json"), unbox(ck, tabs, ("tabs/" + name).encode()).decode())

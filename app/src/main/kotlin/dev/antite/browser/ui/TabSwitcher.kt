@@ -295,7 +295,7 @@ private fun TabGrid(b: Browser, shown: List<Tab>, open: Boolean, drop: ChipDrop)
                             .clickable { b.pickedCard = card[0]; b.select(t) },
                     ) {
                         Row(Modifier.fillMaxWidth().height(36.dp).padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            val icon = b.icons.get(Urls.host(t.url))
+                            val icon = b.icons.get(t.category, Urls.host(t.url))
                             if (icon != null) SiteIcon(icon, Urls.host(t.url), 16) else Ico(R.drawable.ic_public, size = 16)
                             Text(t.label, color = p.text, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f).padding(start = 8.dp))
@@ -335,7 +335,7 @@ private fun TabList(b: Browser, shown: List<Tab>, open: Boolean, drop: ChipDrop)
         items(shown, key = { it.id.value }) { t ->
             ReorderableItem(reorder, key = t.id.value) { _ ->
                 run {
-                    val raw = if (t.incognito) 0 else b.icons.color(Urls.host(t.url))
+                    val raw = if (t.incognito) 0 else b.icons.color(t.category, Urls.host(t.url))
                     val color = if (raw == 0) (if (t.incognito) p.toolbarIncognito else p.card) else Color(raw)
                     val light = color.luminance() > 0.55f
                     val text = if (light) Color(0xDE000000) else Color.White

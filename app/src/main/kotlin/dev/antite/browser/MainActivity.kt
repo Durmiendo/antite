@@ -17,6 +17,7 @@ import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Bundle
 import android.os.PersistableBundle
+import android.provider.DocumentsContract
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import androidx.activity.ComponentActivity
@@ -58,13 +59,10 @@ class MainActivity : ComponentActivity() {
     private var roleResult: ((Boolean) -> Unit)? = null
     private var navHidden = false
 
-    private val pickOne = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        filesResult?.invoke(uri?.let { listOf(it) })
+    private val pick = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val done = filesResult
         filesResult = null
-    }
-    private val pickMany = registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
-        filesResult?.invoke(uris)
-        filesResult = null
+        done?.invoke(ActivityResultContracts.GetMultipleContents().parseResult(result.resultCode, result.data))
     }
     private val create = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         createResult?.invoke(if (r.resultCode == RESULT_OK) r.data?.data else null)
@@ -178,12 +176,21 @@ class MainActivity : ComponentActivity() {
         pip.onModeChanged(inPip, lifecycle.currentState == Lifecycle.State.CREATED)
     }
 
-    fun pickFiles(mimeTypes: List<String>, multiple: Boolean, done: (List<Uri>?) -> Unit) {
+    fun pickFiles(mimeTypes: List<String>, multiple: Boolean, source: UploadSource?, done: (List<Uri>?) -> Unit) {
         filesResult = { uris ->
             if (uris.isNullOrEmpty()) done(uris) else lifecycleScope.launch { done(Uploads.copy(this@MainActivity, uris)) }
         }
-        val mime = mimeTypes.singleOrNull()?.takeIf { '/' in it } ?: "*/*"
-        if (multiple) pickMany.launch(mime) else pickOne.launch(mime)
+        val intent = Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE)
+            .setType(mimeTypes.singleOrNull()?.takeIf { '/' in it } ?: "*/*")
+            .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple)
+        val start = when (source) {
+            UploadSource.DOWNLOADS -> DocumentsContract.buildRootUri("com.android.providers.downloads.documents", "downloads")
+            UploadSource.IMAGES -> DocumentsContract.buildRootUri("com.android.providers.media.documents", "images_root")
+            UploadSource.DEVICE -> DocumentsContract.buildRootUri("com.android.externalstorage.documents", "primary")
+            UploadSource.RECENT, null -> null
+        }
+        if (start != null) intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, start)
+        pick.launch(intent)
     }
 
     fun createDocument(name: String, mime: String, done: (Uri?) -> Unit) {

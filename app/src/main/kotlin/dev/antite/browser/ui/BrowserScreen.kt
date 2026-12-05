@@ -1,33 +1,16 @@
 package dev.antite.browser.ui
 
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.Image
 import android.os.SystemClock
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.isSpecified
-import androidx.compose.ui.geometry.lerp
-import androidx.compose.ui.graphics.PathFillType
-import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.animation.core.Transition
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.updateTransition
-import androidx.compose.foundation.shape.GenericShape
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
@@ -38,8 +21,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imeAnimationSource
 import androidx.compose.foundation.layout.imeAnimationTarget
@@ -54,10 +35,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -74,27 +51,12 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -107,14 +69,9 @@ import dev.antite.browser.R
 import dev.antite.browser.Urls
 import dev.antite.browser.closePopup
 import dev.antite.browser.data.Options
-import dev.antite.browser.data.TabsPage
-import dev.antite.browser.find
-import dev.antite.browser.hideFind
 import dev.antite.browser.l10n.T
-import dev.antite.browser.pageInfo
 import dev.antite.browser.pageRefresh
 import dev.antite.browser.translate
-import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 
@@ -244,13 +201,7 @@ fun BrowserScreen(b: Browser) {
         // The page under a full-screen page stays drawn until that page covers it, so it does not vanish when the page
         // starts coming in and is there at once when it starts leaving.
         val overlayMotion = updateTransition(b.overlay, label = "overlay")
-        // Incognito stays out of screenshots, screen recordings and the recent apps preview.
-        val secure = b.prefs.bool("incognitoSecure", true) &&
-            (t?.incognito == true || (b.overlay == Overlay.SWITCHER && b.switcherPage == TabsPage.Incognito))
-        LaunchedEffect(secure) {
-            val flag = android.view.WindowManager.LayoutParams.FLAG_SECURE
-            if (secure) b.activity.window.addFlags(flag) else b.activity.window.clearFlags(flag)
-        }
+        BrowserWindowPrivacy(b, t)
         val covered = overlayMotion.currentState != Overlay.NONE && overlayMotion.targetState != Overlay.NONE
         b.engineView?.let { HideCoveredPage(it, overlayMotion.targetState != Overlay.NONE || (t != null && b.tabLocked(t))) }
         // The picture-in-picture window shows the video alone.
@@ -330,89 +281,6 @@ fun BrowserScreen(b: Browser) {
 
 private val KEPT = listOf(Overlay.SETTINGS, Overlay.LIBRARY, Overlay.SWITCHER)
 
-// Where a kept page's window opens from and closes to: the touch that opened or closed it, or, without a fresh touch
-// (system Back, a link from another app), the point it opened from; a tab card when the switcher closes on a picked tab.
-private class WindowSource {
-    var coords: LayoutCoordinates? = null
-    var point = Offset.Zero
-    var hole: Rect? = null
-
-    fun start(b: Browser, shown: Boolean, switcher: Boolean) {
-        val fresh = b.lastTap.isSpecified && SystemClock.uptimeMillis() - b.lastTapAt < FRESH_TAP_MS
-        if (fresh) point = b.lastTap else if (shown) point = Offset.Zero
-        val card = b.pickedCard
-        b.pickedCard = null
-        val here = coords
-        hole = if (!shown && switcher && card != null && card.isAttached && here != null && here.isAttached) {
-            here.localBoundingBoxOf(card)
-        } else null
-    }
-}
-
-private const val FRESH_TAP_MS = 800L
-
-// A full-screen page that stays composed once it was needed or warmed up: opening it only places and animates it.
-// Settings and the library come like Chrome's settings activity (shared axis X), the tab switcher fades like Chrome's
-// Hub when it does not shrink the tab into the grid. Hidden, it is not placed, so it is neither drawn nor hit nor seen
-// by accessibility.
-@Composable
-private fun KeptOverlay(b: Browser, motion: Transition<Overlay>, o: Overlay, warm: Boolean, content: @Composable (shown: Boolean) -> Unit) {
-    val shown = motion.targetState == o
-    val active = shown || motion.currentState == o
-    var kept by remember { mutableStateOf(false) }
-    SideEffect { if (active) kept = true }
-    if (!warm && !kept && !active) return
-    val page = o != Overlay.SWITCHER
-    val alpha = motion.animateFloat({
-        when {
-            targetState == o && page -> Motion.pageTween(Motion.SHARED_AXIS_FADE_IN, Motion.StandardDecelerate, Motion.SHARED_AXIS_FADE_OUT)
-            targetState == o -> Motion.pageTween(Motion.HUB_FADE, Motion.LinearOutSlowIn)
-            page -> Motion.pageTween(Motion.SHARED_AXIS_FADE_OUT, Motion.StandardAccelerate)
-            else -> Motion.pageTween(Motion.HUB_FADE, Motion.FastOutLinearIn)
-        }
-    }, label = "alpha") { if (it == o) 1f else 0f }
-    val slide = motion.animateFloat({ Motion.pageTween(Motion.SHARED_AXIS, Motion.Emphasized) }, label = "slide") {
-        if (it == o || !page) 1f else 0f
-    }
-    // The window style: shown through a window growing from where it was opened, only to and from the page itself.
-    val window = motion.animateFloat({
-        if (initialState != Overlay.NONE && targetState != Overlay.NONE) snap() else Motion.windowSpec()
-    }, label = "window") { if (it == o) 1f else 0f }
-    val box = remember { WindowSource() }
-    remember(shown) { box.start(b, shown, o == Overlay.SWITCHER) }
-    val into = box.hole != null && !shown && Motion.window
-    Box(
-        Modifier.fillMaxSize().layout { m, c ->
-            val placeable = m.measure(c)
-            layout(placeable.width, placeable.height) {
-                if (shown || alpha.value > 0f || (into && window.value > 0f)) placeable.placeWithLayer(0, 0) {
-                    this.alpha = if (into) 1f else alpha.value
-                    translationX = (1f - slide.value) * placeable.width / 4
-                    val w = if (Motion.window) window.value.coerceIn(0f, 1f) else 1f
-                    val hole = box.hole
-                    clip = w < 1f
-                    if (!clip) return@placeWithLayer
-                    shape = if (into && hole != null) {
-                        // A tab picked in the switcher: its page opens out of the card, through a hole in the switcher.
-                        GenericShape { size, _ ->
-                            val full = Rect(Offset.Zero, size)
-                            fillType = PathFillType.EvenOdd
-                            addRect(full)
-                            addRect(lerp(hole, full, 1f - w))
-                        }
-                    } else {
-                        GenericShape { size, _ -> addRect(lerp(Rect(box.point, box.point), Rect(Offset.Zero, size), w)) }
-                    }
-                }
-            }
-        }.onGloballyPositioned { box.coords = it }.then(
-            // Being hit is enough to keep touches from the page below; consuming them would break scrolling.
-            if (shown) Modifier.pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
-            else Modifier.clearAndSetSemantics {},
-        ),
-    ) { content(shown) }
-}
-
 @Composable
 private fun Messages(b: Browser, modifier: Modifier) {
     val text = b.messages.firstOrNull() ?: return
@@ -423,202 +291,6 @@ private fun Messages(b: Browser, modifier: Modifier) {
     val p = LocalPalette.current
     Snackbar(modifier.padding(horizontal = 16.dp), containerColor = if (p.dark) p.card else p.text,
         contentColor = if (p.dark) p.text else p.page) { Text(text) }
-}
-
-@Composable
-private fun Toolbar(b: Browser, modifier: Modifier) {
-    val p = LocalPalette.current
-    val t = b.current
-    val inc = t?.incognito == true
-    val focus = remember { FocusRequester() }
-    val focusManager = LocalFocusManager.current
-    val keyboard = LocalSoftwareKeyboardController.current
-    var field by remember { mutableStateOf(TextFieldValue("")) }
-    var hadFocus by remember { mutableStateOf(false) }
-
-    LaunchedEffect(b.urlFocused) {
-        if (b.urlFocused) {
-            val url = t?.url.orEmpty().let { if (it == "about:blank") "" else it }
-            field = TextFieldValue(url, TextRange(0, url.length))
-            b.suggestQuery = ""
-            focusQuietly(focus)
-            keyboard?.show()
-        } else {
-            focusManager.clearFocus()
-            keyboard?.hide()
-        }
-    }
-
-    LaunchedEffect(b.suggestFill) {
-        val f = b.suggestFill ?: return@LaunchedEffect
-        field = TextFieldValue(f, TextRange(f.length))
-        b.suggestQuery = f
-        b.suggestFill = null
-    }
-
-    val container = t?.let { b.containers.byId(it.container) }
-    Column(modifier.fillMaxWidth().height(56.dp).background(if (inc) p.toolbarIncognito else p.toolbar)
-        // A tab of a container carries its color along the bottom edge of the toolbar.
-        .drawWithContent {
-            drawContent()
-            if (container != null) drawRect(Color(container.color), Offset(0f, size.height - 3.dp.toPx()), Size(size.width, 3.dp.toPx()))
-        }
-        .then(if (container != null) Modifier.semantics { contentDescription = T.containerIn(name = container.name) } else Modifier)) {
-        Row(Modifier.fillMaxWidth().weight(1f).padding(start = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (b.prefs.bool("homeButton", false) && !b.urlFocused) IconBtn(R.drawable.ic_home, T.toolbarHome) { b.goHome() }
-            Row(
-                Modifier.weight(1f).height(40.dp).background(if (inc) p.pillIncognito else p.pill, RoundedCornerShape(20.dp))
-                    .padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (!b.urlFocused) {
-                    Box(Modifier.size(36.dp).clickable { b.pageInfo() }, contentAlignment = Alignment.Center) {
-                        Ico(if (inc) R.drawable.ic_incognito else R.drawable.ic_tune, size = 20)
-                    }
-                }
-                Box(Modifier.weight(1f).padding(start = if (b.urlFocused) 12.dp else 4.dp, end = 4.dp)) {
-                    BasicTextField(
-                        value = field,
-                        onValueChange = {
-                            field = it
-                            b.suggestQuery = it.text
-                        },
-                        singleLine = true,
-                        textStyle = androidx.compose.ui.text.TextStyle(color = p.text, fontSize = 16.sp),
-                        cursorBrush = SolidColor(p.accent),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
-                        keyboardActions = KeyboardActions(onGo = { b.navigate(field.text) }),
-                        modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged {
-                            if (it.isFocused) {
-                                hadFocus = true
-                                if (!b.urlFocused) b.urlFocused = true
-                            } else if (hadFocus) {
-                                hadFocus = false
-                                b.urlFocused = false
-                            }
-                        },
-                        decorationBox = { inner ->
-                            Box(contentAlignment = Alignment.CenterStart) {
-                                if (b.urlFocused) {
-                                    if (field.text.isEmpty()) Text(T.toolbarHint, color = p.textSecondary, fontSize = 16.sp)
-                                    inner()
-                                } else {
-                                    UrlText(t?.url.orEmpty(), insecure = t != null && t.httpsOnlyFailed == t.url)
-                                }
-                            }
-                        },
-                    )
-                }
-                if (b.urlFocused && field.text.isNotEmpty()) {
-                    Box(Modifier.size(36.dp).clickable {
-                        field = TextFieldValue("")
-                        b.suggestQuery = ""
-                    }, contentAlignment = Alignment.Center) { Ico(R.drawable.ic_close, size = 20) }
-                }
-            }
-            if (!b.urlFocused) {
-                IconBtn(R.drawable.ic_add, T.tabNew) { b.newTabAndFocus(inc) }
-                val n = b.incognitoCount(inc)
-                Box(Modifier.size(48.dp).clickable(onClickLabel = T.toolbarTabs(count = n)) { b.showSwitcher() }
-                    .semantics { contentDescription = T.toolbarTabs(count = n) }, contentAlignment = Alignment.Center) {
-                    Box(Modifier.size(22.dp).border(2.dp, p.text, RoundedCornerShape(5.dp)), contentAlignment = Alignment.Center) {
-                        Text(if (n >= 100) ":D" else n.toString(), color = p.text, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-                Box(Modifier.width(40.dp).height(48.dp).clickable(onClickLabel = T.toolbarMenu) { b.menuOpen = true }.semantics { contentDescription = T.toolbarMenu }, contentAlignment = Alignment.Center) {
-                    Ico(R.drawable.ic_more_vert)
-                }
-            }
-        }
-        if (t != null && t.loading) {
-            LinearProgressIndicator(
-                progress = { maxOf(5, t.progress) / 100f },
-                modifier = Modifier.fillMaxWidth().height(2.dp),
-                color = p.accent,
-                trackColor = if (inc) p.toolbarIncognito else p.toolbar,
-                drawStopIndicator = {},
-            )
-        } else {
-            Box(Modifier.height(2.dp))
-        }
-    }
-}
-
-@Composable
-private fun UrlText(url: String, insecure: Boolean) {
-    val p = LocalPalette.current
-    if (Urls.isBlank(url)) {
-        Text(T.toolbarHint, color = p.textSecondary, fontSize = 16.sp, maxLines = 1)
-        return
-    }
-    val d = remember(url) { Urls.display(url) }
-    val downgraded = insecure && d.scheme == "https://"
-    val s = buildAnnotatedString {
-        // The HTTPS upgrade failed, so the page is not https: show the scheme the site really has, in red.
-        when {
-            downgraded -> {
-                withStyle(SpanStyle(color = p.insecure)) { append("http") }
-                withStyle(SpanStyle(color = p.textSecondary)) { append("://") }
-            }
-            d.scheme == "https://" -> {
-                withStyle(SpanStyle(color = p.secure)) { append("https") }
-                withStyle(SpanStyle(color = p.textSecondary)) { append("://") }
-            }
-            else -> withStyle(SpanStyle(color = p.textSecondary)) { append(d.scheme) }
-        }
-        withStyle(SpanStyle(color = p.text)) { append(d.text.substring(0, d.hostEnd)) }
-        withStyle(SpanStyle(color = if (d.hostEnd > 0) p.textSecondary else p.text)) { append(d.text.substring(d.hostEnd)) }
-    }
-    // Like Chrome's scroll to TLD: when the address does not fit, it is moved left until the end of the host shows,
-    // so a.b.c.example.com is read as example.com and not cut off after its subdomains.
-    val style = TextStyle(fontSize = 16.sp)
-    val measurer = rememberTextMeasurer()
-    BoxWithConstraints(Modifier.clipToBounds()) {
-        val width = constraints.maxWidth
-        val shift = remember(s, width) {
-            val layout = measurer.measure(s, style, softWrap = false, maxLines = 1)
-            (layout.getHorizontalPosition((if (downgraded) "http://".length else d.scheme.length) + d.hostEnd, usePrimaryDirection = true) - width).coerceAtLeast(0f)
-        }
-        Text(s, style = style, maxLines = 1, softWrap = false,
-            modifier = Modifier.wrapContentWidth(Alignment.Start, unbounded = true).offset { IntOffset(-shift.roundToInt(), 0) })
-    }
-}
-
-@Composable
-private fun FindBar(b: Browser) {
-    val p = LocalPalette.current
-    val focus = remember { FocusRequester() }
-    var text by remember { mutableStateOf("") }
-    Row(
-        Modifier.fillMaxWidth().height(56.dp).background(if (b.current?.incognito == true) p.toolbarIncognito else p.toolbar)
-            .padding(start = 16.dp, end = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        BasicTextField(
-            value = text,
-            onValueChange = {
-                text = it
-                b.find(it)
-            },
-            singleLine = true,
-            textStyle = androidx.compose.ui.text.TextStyle(color = p.text, fontSize = 16.sp),
-            cursorBrush = SolidColor(p.accent),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { b.find(null) }),
-            modifier = Modifier.weight(1f).focusRequester(focus),
-            decorationBox = { inner ->
-                Box(contentAlignment = Alignment.CenterStart) {
-                    if (text.isEmpty()) Text(T.findHint, color = p.textSecondary, fontSize = 16.sp)
-                    inner()
-                }
-            },
-        )
-        Text(b.findResult, color = p.textSecondary, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 8.dp))
-        IconBtn(R.drawable.ic_keyboard_arrow_up, T.findPrevious) { b.find(null, backwards = true) }
-        IconBtn(R.drawable.ic_keyboard_arrow_down, T.findNext) { b.find(null) }
-        IconBtn(R.drawable.ic_close, T.actionClose) { b.hideFind() }
-    }
-    LaunchedEffect(Unit) { focusQuietly(focus) }
 }
 
 @Composable

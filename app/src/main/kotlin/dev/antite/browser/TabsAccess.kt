@@ -2,9 +2,13 @@ package dev.antite.browser
 
 import dev.antite.browser.data.CategoryId
 import dev.antite.browser.data.HistoryStore
+import dev.antite.browser.data.Options
+import dev.antite.browser.data.NtpStore
 import dev.antite.browser.data.Tab
 import dev.antite.browser.data.TabStore
 import dev.antite.browser.l10n.T
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 
 // Tabs on the disk are under the keys of their categories (TabStore): with a password on the key ring they come only
 // after it. What the browser shows before it is a setting: the password at once, the last tab outside locked
@@ -97,4 +101,60 @@ fun Browser.reenter() {
     if (!store.emptied) return
     store.emptied = false
     if (ring.unlocked) loadAvailableTabs() else enterLocked()
+}
+
+private fun Browser.openNames() = openCategories().map(HistoryStore::nameOf)
+
+// The new tab page: pins of the categories open now, the frequent sites of the current one but those it hides.
+suspend fun Browser.loadNtp() {
+    val count = prefs.pick("ntpFrequent", Options.frequentSites, 3, Options.customFrequent)
+    val category = current?.category
+    val (pins, frequent) = db.io {
+        moveOldPages()
+        val list = ntp.pins(openNames())
+        val hidden = ntp.hidden(HistoryStore.nameOf(category))
+        list to historyOr(emptyList()) { frequent(category, hidden + list.map { Urls.host(it.url) }, count) }
+    }
+    ntpPins = pins
+    ntpFrequent = frequent
+}
+
+// Closed tabs, pins and hidden sites from before the sealed stores move in as the keys come; the old rows go. On the
+// database's thread.
+private fun Browser.moveOldPages() {
+    var moved = false
+    val oldClosed = db.closed(null)
+    if (oldClosed.isNotEmpty() && closedTabs.import(oldClosed)) {
+        db.clearClosed()
+        moved = true
+    }
+    val pins = db.pins()
+    val hidden = prefs.stringSet("hiddenHosts")
+    if (pins.isNotEmpty() || hidden.isNotEmpty()) {
+        var all = true
+        for (n in tabNames()) {
+            val mine = pins.filter { p -> (p.extra?.takeIf { categories.byId(CategoryId.parse(it)) != null } ?: HistoryStore.NONE) == n }
+            if (ntp.moveOld(n, mine, hidden)) mine.forEach { db.deletePin(it.id) } else all = false
+        }
+        if (all) prefs.edit { remove("hiddenHosts") }
+        moved = moved || pins.isNotEmpty()
+    }
+    if (moved) db.vacuum()
+}
+
+fun Browser.changeNtp(write: NtpStore.(names: List<String>) -> Unit) {
+    val names = openNames()
+    activity.lifecycleScope.launch {
+        db.io { ntp.write(names) }
+        ntpRevision++
+    }
+}
+
+// What was read with the keys leaves memory with them; read again once they are back.
+internal fun Browser.recryptPages() = tabFiles.recrypt(tabNames(), listOf("closed", "ntp", "icons"))
+
+internal fun Browser.closeSealedPages() {
+    closedTabs.close()
+    ntp.close()
+    icons.close()
 }

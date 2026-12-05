@@ -13,6 +13,8 @@ import dev.antite.keys.BackupCipher
 import dev.antite.keys.CategoryKeys
 import dev.antite.keys.Cipher256
 import dev.antite.keys.Ciphers
+import dev.antite.keys.DeviceKeys
+import dev.antite.keys.HistoryKeys
 import dev.antite.keys.CoreKey
 import dev.antite.keys.KeyRing
 import dev.antite.keys.RealDisk
@@ -56,9 +58,20 @@ class BackupScriptTest {
         val keys = CategoryKeys(disk, File(root, "files/history/keys"), { op -> op(history) }, cipher = { Cipher256.XCHACHA })
         HistoryStore(disk, File(root, "files/history"), keys::key, { Cipher256.CASCADE }).apply {
             visit(null, "https://home.example/", "Home")
+
+        }
+        val device = object : DeviceKeys {
+            override fun wrap(alias: String, plain: ByteArray) = plain
+            override fun unwrap(alias: String, blob: ByteArray) = blob
+            override fun destroy(alias: String) = Unit
+        }
+        val protection = HistoryKeys(disk, File(root, "files/" + HistoryKeys.DIRECTORY), device)
+        HistoryStore(disk, File(root, "files/history"), keys::key, { Cipher256.CASCADE }, protection).apply {
             visit(work, "https://work.example/", "Work")
             title(work, "https://work.example/", "Work page")
+            close()
         }
+        val generation = checkNotNull(protection.current(work.value))
         val tab = Tab.create(false).apply { url = "https://tab.example/"; title = "Tab"; category = work }
         val picture = Random(1).nextBytes(3000)
         TabStore(disk, File(root, "files"), keys::key, { Cipher256.AES }).apply {
@@ -84,10 +97,10 @@ class BackupScriptTest {
             val sealed = BackupCipher.encrypt(out, backupPassword(phrase), kdf, Cipher256.XCHACHA, "# QA\nnotes".toByteArray())
             ZipOutputStream(sealed).use { zip ->
                 zip.putNextEntry(ZipEntry("manifest.json"))
-                zip.write("{\"format\":2}".toByteArray())
+                zip.write("{\"format\":3}".toByteArray())
                 root.walkTopDown().filter { it.isFile }.forEach { f ->
                     zip.putNextEntry(ZipEntry(f.relativeTo(root).path))
-                    zip.write(f.readBytes())
+                    zip.write(if (f == generation.box) protection.exportBox(generation) else f.readBytes())
                 }
                 for ((d, k) in listOf("history" to history, "vault" to vault, "secrets" to secrets)) {
                     zip.putNextEntry(ZipEntry("keyring/$d"))

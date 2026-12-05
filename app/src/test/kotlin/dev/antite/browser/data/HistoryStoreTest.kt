@@ -4,6 +4,8 @@ import dev.antite.browser.data.HistoryIndex.Event
 import dev.antite.keys.CategoryKeys
 import dev.antite.keys.Cipher256
 import dev.antite.keys.Ciphers
+import dev.antite.keys.DeviceKeys
+import dev.antite.keys.HistoryKeys
 import dev.antite.keys.RealDisk
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -26,6 +28,58 @@ class HistoryStoreTest {
     private val keyDir get() = File(tmp.root, "keys")
     private fun keys() = CategoryKeys(RealDisk(tmp.root), keyDir, { op -> op(domain) }, cipher = { Cipher256.AES })
     private fun store(k: CategoryKeys = keys()) = HistoryStore(RealDisk(tmp.root), File(tmp.root, "history"), k::key, { Cipher256.XCHACHA }) { clock }
+
+    @Test
+    fun deletingHistoryRevokesWorkingCopiesButPreservesAnExportedSnapshot() {
+        val disk = RealDisk(tmp.root)
+        val historyDir = File(tmp.root, "history")
+        val categoryKeys = keys()
+        val protectionDir = File(tmp.root, HistoryKeys.DIRECTORY)
+        val device = object : DeviceKeys {
+            val active = mutableMapOf<String, dev.antite.keys.CoreKey>()
+
+            override fun wrap(alias: String, plain: ByteArray): ByteArray =
+                Ciphers.box(Cipher256.XCHACHA, active.getOrPut(alias) { dev.antite.keys.CoreKey.random() }, plain)
+
+            override fun unwrap(alias: String, blob: ByteArray): ByteArray =
+                Ciphers.unbox(active[alias] ?: throw IOException("key destroyed"), blob)
+
+            override fun destroy(alias: String) {
+                active.remove(alias)?.close()
+            }
+        }
+        val protection = HistoryKeys(disk, protectionDir, device)
+        val legacy = store(categoryKeys)
+        legacy.visit(work, "https://deleted.example/", "Deleted")
+        legacy.visit(work, "https://kept.example/", "Kept")
+        legacy.close()
+        val protected = HistoryStore(disk, historyDir, categoryKeys::key, { Cipher256.XCHACHA }, protection)
+        val entry = protected.list(listOf(work), "deleted", 10).single()
+        assertFalse(File(historyDir, "work.log").exists())
+        val generation = checkNotNull(protection.current(work.value))
+        val export = protection.exportBox(generation)
+        val rawCopy = File(tmp.root, "raw-copy")
+        protectionDir.copyRecursively(rawCopy)
+
+        protected.delete(entry)
+
+        val copyKeys = HistoryKeys(disk, rawCopy, device)
+        val copy = checkNotNull(copyKeys.current(work.value))
+        assertThrows(IOException::class.java) {
+            copyKeys.open(work.value, copy, categoryKeys.key(work.value)).close()
+        }
+        assertEquals(listOf("https://kept.example/"), protected.list(listOf(work), null, 10).map { it.url })
+        val rotated = checkNotNull(protection.current(work.value))
+        protected.erase(listOf(work))
+        assertFalse(rotated.log.exists())
+        assertTrue(device.active.isEmpty())
+
+        copyKeys.importBox(work.value, copy.log.nameWithoutExtension, export)
+        val restored = HistoryStore(disk, historyDir, categoryKeys::key, { Cipher256.XCHACHA }, copyKeys)
+        assertEquals(2, restored.list(listOf(work), null, 10).size)
+        restored.close()
+        copyKeys.erase(work.value)
+    }
 
     @Test
     fun visitsStayInTheirCategoryAndSurviveARestart() {
@@ -97,7 +151,7 @@ class HistoryStoreTest {
         s.visit(work, "https://secret.example/", null)
         val copy = File(tmp.root, "history/work.log").readBytes()
         val k = keys()
-        s.forget(work)
+        s.erase(listOf(work))
         k.forget("work")
         assertFalse(File(tmp.root, "history/work.log").exists())
         File(tmp.root, "history/work.log").writeBytes(copy)

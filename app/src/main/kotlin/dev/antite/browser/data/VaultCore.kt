@@ -4,7 +4,7 @@ import dev.antite.browser.data.MediaVault.Folder
 import dev.antite.browser.data.MediaVault.Item
 import dev.antite.browser.lang.catching
 import dev.antite.keys.Cipher256
-import dev.antite.keys.Ciphers
+import dev.antite.keys.SealedFile
 import dev.antite.keys.CoreKey
 import dev.antite.keys.Disk
 import dev.antite.keys.KeyRing
@@ -14,7 +14,6 @@ import dev.antite.keys.input
 import dev.antite.keys.output
 import dev.antite.keys.readAll
 import dev.antite.keys.renameDurably
-import dev.antite.keys.replace
 import org.json.JSONArray
 import java.io.File
 import java.io.IOException
@@ -127,7 +126,7 @@ class VaultCore(
     }
 
     private fun readIndex(dataKey: CoreKey): VaultIndex.Index {
-        val plain = Ciphers.unbox(dataKey, disk.readAll(index), INDEX_AAD)
+        val plain = SealedFile(disk, index, INDEX_AAD).read(dataKey)
         try {
             return VaultIndex.decode(plain)
         } finally {
@@ -150,12 +149,11 @@ class VaultCore(
         if (!opened && !force) throw KeyRing.LockedException()
         if (unreadable) throw IOException("the vault index could not be read")
         val plain = VaultIndex.encode(items, folders, boxes)
-        val sealed = try {
-            Ciphers.box(cipher(), dataKey, plain, INDEX_AAD)
+        try {
+            SealedFile(disk, index, INDEX_AAD).write(dataKey, cipher(), plain)
         } finally {
             plain.fill(0)
         }
-        disk.replace(index, sealed)
         disk.deleteDurably(oldIndex)
     }
 

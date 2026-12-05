@@ -60,50 +60,12 @@ class Db private constructor(context: Context) : SQLiteOpenHelper(context, "anti
         }
     }
 
-    // Entry.extra is the pin's tab category id.
+    // Only read to move the pins into their categories' sealed stores (Entry.extra: the category id).
     fun pins(): List<Entry> =
         readableDatabase.rawQuery("SELECT id, url, title, pos, category FROM pins ORDER BY pos", null).entries()
 
-    fun addPin(url: String, title: String, category: String? = null) {
-        val db = writableDatabase
-        val pos = db.rawQuery("SELECT IFNULL(MAX(pos), -1) + 1 FROM pins", null).use { it.moveToFirst(); it.getLong(0) }
-        db.insert("pins", null, ContentValues().apply {
-            put("url", url)
-            put("title", title)
-            put("pos", pos)
-            put("category", category)
-        })
-    }
-
-    fun updatePin(id: Long, url: String, title: String) {
-        writableDatabase.update("pins", ContentValues().apply {
-            put("url", url)
-            put("title", title)
-        }, "id=?", arrayOf(id.toString()))
-    }
-
-    fun setPinCategory(id: Long, category: String?) {
-        writableDatabase.update("pins", ContentValues().apply { put("category", category) }, "id=?", arrayOf(id.toString()))
-    }
-
-    // Pins of a deleted category open in "All" again.
-    fun clearPinCategory(category: String) {
-        writableDatabase.update("pins", ContentValues().apply { putNull("category") }, "category=?", arrayOf(category))
-    }
-
     fun deletePin(id: Long) {
         writableDatabase.delete("pins", "id=?", arrayOf(id.toString()))
-    }
-
-    fun movePin(id: Long, delta: Int) {
-        val list = pins()
-        val i = list.indexOfFirst { it.id == id }
-        val j = i + delta
-        if (i < 0 || j < 0 || j >= list.size) return
-        val a = list[i]
-        val b = list[j]
-        writableDatabase.execSQL("UPDATE pins SET pos=? WHERE id=?", arrayOf(b.time, a.id))
-        writableDatabase.execSQL("UPDATE pins SET pos=? WHERE id=?", arrayOf(a.time, b.id))
     }
 
     fun bookmarkSuggestions(text: String, limit: Int): List<Entry> {
@@ -186,27 +148,15 @@ class Db private constructor(context: Context) : SQLiteOpenHelper(context, "anti
         writableDatabase.delete("downloads", "id=?", arrayOf(id.toString()))
     }
 
-    fun addClosed(url: String, title: String, state: String?) {
-        val db = writableDatabase
-        db.insert("closed", null, ContentValues().apply {
-            put("url", url)
-            put("title", title)
-            put("state", state)
-            put("closed", System.currentTimeMillis())
-        })
-        db.execSQL("DELETE FROM closed WHERE id NOT IN (SELECT id FROM closed ORDER BY closed DESC LIMIT 50)")
-    }
-
     fun closed(filter: String?): List<Entry> =
         query("SELECT id, url, title, closed, state FROM closed", "closed", filter, 50)
-
-    fun deleteClosed(id: Long) {
-        writableDatabase.delete("closed", "id=?", arrayOf(id.toString()))
-    }
 
     fun clearClosed() {
         writableDatabase.delete("closed", null, null)
     }
+
+    // The file rewritten, so what was deleted does not linger in its free pages.
+    fun vacuum() = writableDatabase.execSQL("VACUUM")
 
     private fun query(base: String, order: String, filter: String?, limit: Int): List<Entry> {
         var sql = base

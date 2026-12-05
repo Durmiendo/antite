@@ -18,7 +18,9 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import dev.antite.browser.data.Categories
+import dev.antite.browser.data.CategoryFiles
 import dev.antite.browser.data.CategoryId
+import dev.antite.browser.data.ClosedTabs
 import dev.antite.browser.data.ContainerId
 import dev.antite.browser.data.Db
 import dev.antite.browser.data.Entry
@@ -28,6 +30,7 @@ import dev.antite.browser.data.TabsPage
 import dev.antite.browser.engine.EngineUpdates
 import dev.antite.browser.data.IconCache
 import dev.antite.browser.data.MediaVault
+import dev.antite.browser.data.NtpStore
 import dev.antite.browser.data.Options
 import dev.antite.browser.data.Prefs
 import dev.antite.browser.data.Site
@@ -81,8 +84,11 @@ class Browser(val activity: MainActivity, val engine: Engine) {
     val db = Db.get(activity)
     val vault = Vault.get(activity)
     val perms = SitePerms(activity, prefs, engine)
-    val icons = IconCache(activity, engine) { prefs.bool("siteIcons", true) }
     internal val store = TabStore(Secure.disk(activity), activity.filesDir, { categoryKeys.key(it) }, { Secure.cipher(activity) }, Secure.LastTab)
+    internal val tabFiles = CategoryFiles(Secure.disk(activity), activity.filesDir, { categoryKeys.key(it) }, { Secure.cipher(activity) })
+    val icons = IconCache(activity, engine, tabFiles) { prefs.bool("siteIcons", true) }
+    val closedTabs = ClosedTabs(tabFiles)
+    val ntp = NtpStore(tabFiles)
     val downloads = Downloads(this)
     val engineNews = EngineNews(this)
     internal val media = MediaPlayback(activity)
@@ -136,7 +142,7 @@ class Browser(val activity: MainActivity, val engine: Engine) {
     val vaultAccess = VaultAccess(this)
     val categoryKeys = CategoryKeys(Secure.disk(activity), File(activity.filesDir, "history/keys"), { ring.withKey(KeyRing.HISTORY, it) },
         { Secure.cipher(activity) }) { name, dir -> Secure.categoryRing(activity, name, dir) }
-    val history = HistoryStore(Secure.disk(activity), File(activity.filesDir, "history"), categoryKeys::key, { Secure.cipher(activity) })
+    val history = HistoryStore(Secure.disk(activity), File(activity.filesDir, "history"), categoryKeys::key, { Secure.cipher(activity) }, Secure.historyKeys(activity))
     // The category the history page shows; null for "All".
     var historyScope by mutableStateOf<CategoryId?>(null)
     // The tab whose last picture is drawn over the page while it loads again after being lost in the background.
@@ -192,18 +198,6 @@ class Browser(val activity: MainActivity, val engine: Engine) {
         }
     }
 
-    suspend fun loadNtp() {
-        val hidden = prefs.stringSet("hiddenHosts")
-        val count = prefs.pick("ntpFrequent", Options.frequentSites, 3, Options.customFrequent)
-        val category = current?.category
-        val (pins, frequent) = db.io {
-            val list = pins()
-            list to historyOr(emptyList()) { frequent(category, hidden + list.map { Urls.host(it.url) }, count) }
-        }
-        ntpPins = pins
-        ntpFrequent = frequent
-    }
-
     fun applyEngineSettings() = engine.applySettings(prefs.engineSettings(perms, engine.backgroundServices))
 
     fun toast(text: String) {
@@ -229,11 +223,7 @@ class Browser(val activity: MainActivity, val engine: Engine) {
         fallback
     }
 
-    // Their logs and keys go: what was recorded cannot be read again, even from a copy of the files. Needs no key.
-    fun eraseHistory(categories: Collection<CategoryId?>) = categories.forEach {
-        history.forget(it)
-        categoryKeys.forget(HistoryStore.nameOf(it))
-    }
+    fun eraseHistory(categories: Collection<CategoryId?>) = history.erase(categories)
 
     // What the history page lists for its scope: a locked category lists nothing until it is opened.
     fun historyCategories(): List<CategoryId?> {
@@ -362,7 +352,8 @@ class Browser(val activity: MainActivity, val engine: Engine) {
             val url = t.url
             val title = t.title
             val state = t.state
-            activity.lifecycleScope.launch { db.io { addClosed(url, title, state) } }
+            val category = t.category
+            activity.lifecycleScope.launch { db.io { closedTabs.add(category, url, title, state) } }
         }
         if (t === current) {
             current = null
@@ -520,13 +511,15 @@ class Browser(val activity: MainActivity, val engine: Engine) {
     fun deleteCategory(c: TabCategory) {
         tabs.filter { it.category == c.id }.forEach { it.category = null }
         categories.delete(c)
+        ntp.release(c.id.value)
+        closedTabs.forget(c.id.value)
         store.forget(c.id.value)
         if (switcherPage == TabsPage.Of(c.id)) switcherPage = TabsPage.All
         scheduleSave()
         activity.lifecycleScope.launch {
             db.io {
-                clearPinCategory(c.id.value)
                 eraseHistory(listOf(c.id))
+                categoryKeys.forget(c.id.value)
             }
             ntpRevision++
         }
@@ -632,7 +625,7 @@ class Browser(val activity: MainActivity, val engine: Engine) {
 
     fun showLibrary(kind: LibraryKind) {
         libraryKind = kind
-        if (kind == LibraryKind.HISTORY) historyScope = current?.takeIf { !it.incognito }?.category
+        if (kind == LibraryKind.HISTORY || kind == LibraryKind.CLOSED) historyScope = current?.takeIf { !it.incognito }?.category
         overlay = Overlay.LIBRARY
         setToolbarHidden(0f)
     }

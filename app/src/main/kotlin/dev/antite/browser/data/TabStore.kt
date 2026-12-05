@@ -6,7 +6,7 @@ import android.util.Log
 import dev.antite.browser.lang.catching
 import dev.antite.browser.lang.decodedOrNull
 import dev.antite.keys.Cipher256
-import dev.antite.keys.Ciphers
+import dev.antite.keys.SealedFile
 import dev.antite.keys.CoreKey
 import dev.antite.keys.Disk
 import dev.antite.keys.deleteDurably
@@ -95,9 +95,20 @@ class TabStore(
             val f = file(name)
             if (disk.exists(f)) {
                 catching {
-                    val o = JSONObject(String(Ciphers.unbox(key, disk.readAll(f), aad(name))))
-                    out += parse(o.getJSONArray("tabs"))
+                    val o = JSONObject(String(SealedFile(disk, f, aad(name)).read(key)))
+                    val restored = parse(o.getJSONArray("tabs"))
+                    out += restored
                     o.optLong("selected").takeIf { it != 0L }?.let { selected = selected ?: TabId(it) }
+                    restored
+                }.onSuccess { restored ->
+                    val previous = old ?: readOld().also { old = it }
+                    val mine = previous.filter { HistoryStore.nameOf(it.tab.category) == name }
+                    if (mine.isNotEmpty()) {
+                        val byId = restored.associateBy { it.tab.id }
+                        if (mine.any { p -> byId[p.tab.id]?.let { json(it.tab, it.pos).toString() } != json(p.tab, p.pos).toString() })
+                            throw IOException("conflicting tab migration for $name")
+                        finishOld(name, previous, mine)
+                    }
                 }.onFailure { e ->
                     // Kept aside, so the next save does not overwrite the only copy of the tabs.
                     disk.rename(f, File(f.path + ".bad"))
@@ -121,20 +132,27 @@ class TabStore(
         for (p in mine) {
             val jpg = File(oldThumbs, "${p.tab.id}.jpg")
             if (!disk.exists(jpg)) continue
-            try {
-                writeThumbNow(name, key, p.tab.id, disk.readAll(jpg))
-            } catch (e: IOException) {
-                warn("old thumb of ${p.tab.id} not moved", e)
-            }
-            disk.deleteDurably(jpg)
+            writeThumbNow(name, key, p.tab.id, disk.readAll(jpg))
         }
-        old = all - mine.toSet()
-        if (mine.isNotEmpty()) writeNow(name, key, mine.map { it.tab }, mine.map { it.pos }, oldSelected)
-        if (old!!.isEmpty()) {
-            disk.deleteDurably(oldFile)
-            disk.deleteTree(oldThumbs)
+        if (mine.isNotEmpty()) {
+            writeNow(name, key, mine.map { it.tab }, mine.map { it.pos }, oldSelected)
+            finishOld(name, all, mine)
         }
         return mine
+    }
+
+    private fun finishOld(name: String, all: List<Placed>, mine: List<Placed>) {
+        val remaining = all.filter { HistoryStore.nameOf(it.tab.category) != name }
+        if (remaining.isEmpty()) {
+            disk.deleteDurably(oldFile)
+            disk.deleteTree(oldThumbs)
+        } else {
+            val arr = JSONArray()
+            remaining.forEach { arr.put(json(it.tab, it.pos)) }
+            disk.replace(oldFile, JSONObject().put("tabs", arr).put("selected", oldSelected?.value ?: 0L).toString().toByteArray())
+            mine.forEach { disk.deleteDurably(File(oldThumbs, "${it.tab.id}.jpg")) }
+        }
+        old = remaining
     }
 
     private fun readOld(): List<Placed> {
@@ -143,7 +161,7 @@ class TabStore(
             val root = JSONObject(String(disk.readAll(oldFile)))
             oldSelected = root.optLong("selected").takeIf { it != 0L }?.let(::TabId)
             val arr = root.getJSONArray("tabs")
-            (0 until arr.length()).map { i -> Placed(i, tabOf(arr.getJSONObject(i))) }
+            (0 until arr.length()).map { i -> arr.getJSONObject(i).let { Placed(it.optInt("pos", i), tabOf(it)) } }
         }.getOrElse { e ->
             disk.rename(oldFile, File(oldFile.path + ".bad"))
             warn("tabs.json unreadable, kept as tabs.json.bad, starting fresh", e)
@@ -191,7 +209,7 @@ class TabStore(
         tabs.forEachIndexed { i, t -> arr.put(json(t, pos[i])) }
         val o = JSONObject().put("tabs", arr).put("selected", selected?.takeIf { s -> tabs.any { it.id == s } }?.value ?: 0L)
         disk.mkdirs(dir)
-        disk.replace(file(name), Ciphers.box(cipher(), key, o.toString().toByteArray(), aad(name)))
+        SealedFile(disk, file(name), aad(name)).write(key, cipher(), o.toString().toByteArray())
     }
 
     // Every category read is written whole; one not read yet is written only when it has no file, as a new one. last
@@ -223,7 +241,7 @@ class TabStore(
                     val arr = JSONArray().also { a -> objs.forEach(a::put) }
                     val o = JSONObject().put("tabs", arr).put("selected", sel?.takeIf { s -> mine.any { it.second.id == s } }?.value ?: 0L)
                     disk.mkdirs(dir)
-                    disk.replace(file(name), Ciphers.box(cipher(), key, o.toString().toByteArray(), aad(name)))
+                    SealedFile(disk, file(name), aad(name)).write(key, cipher(), o.toString().toByteArray())
                     dropStrayThumbs(name, mine.map { it.second.id.toString() }.toSet())
                 } catch (e: IOException) {
                     warn("tabs of $name not written", e)
@@ -264,7 +282,7 @@ class TabStore(
 
     private fun writeThumbNow(name: String, key: CoreKey, id: TabId, jpeg: ByteArray) {
         disk.mkdirs(thumbDir(name))
-        disk.replace(thumbFile(name, id), Ciphers.box(cipher(), key, jpeg, thumbAad(name, id)))
+        SealedFile(disk, thumbFile(name, id), thumbAad(name, id)).write(key, cipher(), jpeg)
     }
 
     fun writeThumb(name: String, id: TabId, jpeg: ByteArray) {
@@ -277,7 +295,7 @@ class TabStore(
         if (!disk.exists(f)) return null
         val key = keyOrNull(name) ?: return null
         return try {
-            Ciphers.unbox(key, disk.readAll(f), thumbAad(name, id))
+            SealedFile(disk, f, thumbAad(name, id)).read(key)
         } catch (e: IOException) {
             disk.deleteDurably(f)
             null
@@ -314,11 +332,12 @@ class TabStore(
         scope.launch { disk.deleteDurably(f) }
     }
 
-    // The category is gone: its list and its pictures with it (its key goes with the category's key).
+    // The category is gone: its list, its pictures and every other document of it (CategoryFiles) go; its key goes
+    // with the category's key.
     fun forget(name: String) {
         loaded -= name
         scope.launch {
-            disk.deleteDurably(file(name))
+            if (disk.exists(dir)) disk.list(dir).filter { it.name.startsWith("$name.") }.forEach { disk.deleteDurably(it) }
             disk.deleteTree(thumbDir(name))
         }
     }
@@ -332,15 +351,13 @@ class TabStore(
                 val key = keyOrNull(name) ?: continue
                 val f = file(name)
                 if (disk.exists(f)) {
-                    val boxed = disk.readAll(f)
-                    if (Ciphers.boxCipher(boxed) != target) disk.replace(f, Ciphers.box(target, key, Ciphers.unbox(key, boxed, aad(name)), aad(name)))
+                    SealedFile(disk, f, aad(name)).recrypt(key, target)
                 }
                 val d = thumbDir(name)
                 if (!disk.exists(d)) continue
                 for (t in disk.list(d)) {
                     val id = t.name.removeSuffix(".thumb").toLongOrNull()?.let(::TabId) ?: continue
-                    val boxed = disk.readAll(t)
-                    if (Ciphers.boxCipher(boxed) != target) disk.replace(t, Ciphers.box(target, key, Ciphers.unbox(key, boxed, thumbAad(name, id)), thumbAad(name, id)))
+                    SealedFile(disk, t, thumbAad(name, id)).recrypt(key, target)
                 }
             }
         }

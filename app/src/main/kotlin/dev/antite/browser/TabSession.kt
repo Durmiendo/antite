@@ -157,8 +157,8 @@ internal class TabSession(private val b: Browser, val t: Tab) : TabCallbacks {
         val h = Urls.host(t.url)
         if (h.isEmpty() || Urls.host(pageUrl) != h) return
         val page = Uri.parse(t.url)
-        b.icons.setTheme(h, themeColor)
-        b.icons.onPageIcon(h, iconUrl, "${page.scheme}://${page.host}")
+        b.icons.setTheme(t.category, h, themeColor)
+        b.icons.onPageIcon(t.category, h, iconUrl, "${page.scheme}://${page.host}")
     }
 
     override fun onPrompt(prompt: Prompt) = b.onPrompt(t, prompt)
@@ -184,7 +184,7 @@ internal class TabSession(private val b: Browser, val t: Tab) : TabCallbacks {
 
     override fun onMedia(event: MediaEvent) {
         b.activity.pip.onMedia(event, t === b.current)
-        b.media.onEvent(event, t.title, Urls.host(t.url), b.icons.get(Urls.host(t.url))) {
+        b.media.onEvent(event, t.title, Urls.host(t.url), b.icons.get(t.category, Urls.host(t.url))) {
             b.activity.requestNotificationPermission(true)
         }
     }

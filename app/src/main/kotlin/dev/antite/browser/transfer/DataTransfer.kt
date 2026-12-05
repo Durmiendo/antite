@@ -10,6 +10,7 @@ import dev.antite.browser.l10n.T
 import dev.antite.keys.BackupCipher
 import dev.antite.keys.CoreKey
 import dev.antite.keys.Disk
+import dev.antite.keys.HistoryKeys
 import dev.antite.keys.KeyDomain
 import dev.antite.keys.KeyRing
 import dev.antite.keys.input
@@ -30,8 +31,11 @@ import java.util.zip.ZipOutputStream
 class Progress(val done: Long, val total: Long)
 
 object DataTransfer {
-    // 2: the ring's keys are boxed under the backup's key in the core; 1 (read only): the keys themselves.
-    private const val FORMAT = 2
+    // 3 adds portable history boxes. 2 carries boxed ring keys, and 1 carries raw ring keys.
+    private const val FORMAT = 3
+    private const val BOXED_KEYS = 2
+    private const val PROTECTED_HISTORY = "files/" + HistoryKeys.DIRECTORY + "/"
+    private val HISTORY_ENTRY = Regex("files/" + HistoryKeys.DIRECTORY + "/([A-Za-z0-9_-]+)/(current|[0-9a-f-]{36}\\.(key|log))")
     private const val RAW_KEYS = 1
     private const val MANIFEST = "manifest.json"
     private const val VAULT = "databases/vault.db"
@@ -45,12 +49,15 @@ object DataTransfer {
     // Finishes or clears an import a stop cut short, before anything opens the keys or the data. Skipped while a
     // transfer is running in another process: it finishes its own.
     fun recover(context: Context, disk: Disk = Secure.disk(context), root: File = context.dataDir) {
-        disk.tryLock(File(root, DataSwap.LOCK))?.use { DataSwap(disk, root).recover { adopt -> keys(context, adopt) } } ?: return
+        disk.tryLock(File(root, DataSwap.LOCK))?.use { DataSwap(disk, root).recover { adopt -> recoverKeys(Secure.ring(context), disk, root, adopt) } } ?: return
     }
 
-    private fun keys(context: Context, adopt: Boolean) {
-        val ring = Secure.ring(context)
+    private fun history(disk: Disk, root: File) = HistoryKeys(disk, File(root, PROTECTED_HISTORY), Secure.Keystore)
+
+    private fun recoverKeys(ring: KeyRing, disk: Disk, root: File, adopt: Boolean) {
         if (adopt) ring.adoptImports() else ring.dropImports()
+        val retired = history(disk, File(root, if (adopt) DataSwap.OLD_DIR else DataSwap.IN_DIR))
+        retired.names().forEach(retired::erase)
     }
 
     private fun locked(disk: Disk, root: File): java.io.Closeable =
@@ -61,7 +68,23 @@ object DataTransfer {
         disk: Disk = Secure.disk(context), progress: (Progress) -> Unit,
     ) = locked(disk, root).use {
         // The last tab is sealed by this phone's key store: of no use in a backup.
-        val files = collect(disk, root).filter { (rel, _) -> !isEngine(rel) && rel != "files/tabs/last.tab" }
+        val history = history(disk, root)
+        val active = history.names().mapNotNull { name -> history.current(name)?.let { name to it } }.toMap()
+        history.names().forEach { history.prune(it, active[it]) }
+        val historyBoxes = active.values.associateBy { it.box }
+        val snapshot = active.flatMap { (name, generation) ->
+            listOf(history.pointer(name), generation.box, generation.log)
+        }.toSet()
+        val files = collect(disk, root).filter { (rel, file) ->
+            when {
+                isEngine(rel) || rel == "files/tabs/last.tab" -> false
+                rel.startsWith(PROTECTED_HISTORY) -> file in snapshot
+                rel.startsWith("files/history/") && rel.endsWith(".log") -> file.nameWithoutExtension !in active
+                rel.startsWith("files/history/") && (rel.endsWith(".log.bad") || rel.endsWith(".log.new")) -> false
+                else -> true
+            }
+        }
+        if (!snapshot.all { disk.exists(it) }) throw IOException("history snapshot incomplete")
         val total = files.sumOf { (_, f) -> if (disk.isDirectory(f)) 0L else disk.length(f) }
         var done = 0L
         val sealed = BackupCipher.encrypt(out, password, Secure.Argon2, Secure.cipher(context), BackupNotes.text(context).toByteArray())
@@ -79,7 +102,8 @@ object DataTransfer {
                     zip.putNextEntry(ZipEntry("$rel/"))
                 } else {
                     zip.putNextEntry(ZipEntry(rel))
-                    disk.input(file).use { input ->
+                    val historyBox = historyBoxes[file]
+                    if (historyBox != null) zip.write(history.exportBox(historyBox)) else disk.input(file).use { input ->
                         val buf = ByteArray(64 * 1024)
                         while (true) {
                             val n = input.read(buf)
@@ -106,7 +130,7 @@ object DataTransfer {
         disk: Disk = Secure.disk(context), progress: (Progress) -> Unit,
     ) = locked(disk, root).use {
         val swap = DataSwap(disk, root)
-        swap.recover { adopt -> if (adopt) ring.adoptImports() else ring.dropImports() }
+        swap.recover { adopt -> recoverKeys(ring, disk, root, adopt) }
         val stage = swap.stage
         val keys = HashMap<KeyDomain, CoreKey>()
         try {
@@ -118,7 +142,7 @@ object DataTransfer {
                 if (first.name != MANIFEST) throw IOException("no manifest")
                 val manifest = JSONObject(String(zip.readBytes()))
                 val format = manifest.optInt("format")
-                if (format != FORMAT && format != RAW_KEYS) throw IOException("unsupported backup format")
+                if (format !in setOf(FORMAT, BOXED_KEYS, RAW_KEYS)) throw IOException("unsupported backup format")
                 if (manifest.optString("package") != context.packageName) throw IOException("backup of another app")
                 val base = stage.canonicalFile
                 while (true) {
@@ -134,17 +158,32 @@ object DataTransfer {
                         }
                         continue
                     }
+                    if (e.name.startsWith(PROTECTED_HISTORY)) {
+                        val match = HISTORY_ENTRY.matchEntire(e.name) ?: throw IOException("invalid history entry")
+                        if (format != FORMAT || e.isDirectory || disk.exists(target)) throw IOException("unexpected history entry")
+                        if (match.groupValues[3] == "key") {
+                            val box = readHistoryBox(zip)
+                            history(disk, stage).importBox(match.groupValues[1], target.nameWithoutExtension, box)
+                            continue
+                        }
+                    }
                     val top = e.name.substringBefore('/')
                     if (top in DataSwap.SKIPPED || isEngine(e.name)) continue
                     if (e.isDirectory) {
                         disk.mkdirs(target)
                     } else {
-                        disk.mkdirs(target.parentFile)
+                        disk.mkdirs(checkNotNull(target.parentFile))
                         disk.output(target, sync = true).use { zip.copyTo(it) }
                     }
                 }
                 val buf = ByteArray(64 * 1024)
                 while (plain.read(buf) >= 0) Unit
+            }
+            val stagedHistory = history(disk, stage)
+            for (name in stagedHistory.names()) {
+                val current = stagedHistory.current(name) ?: throw IOException("history snapshot missing its generation")
+                if (!disk.exists(current.log) || !disk.exists(current.box)) throw IOException("history snapshot incomplete")
+                stagedHistory.prune(name, current)
             }
             for ((rel, version) in SCHEMAS) {
                 val f = File(stage, rel).takeIf { disk.exists(it) } ?: continue
@@ -163,15 +202,26 @@ object DataTransfer {
             swap.commit()
         } catch (e: Throwable) {
             keys.values.forEach { it.close() }
-            swap.recover { adopt -> if (adopt) ring.adoptImports() else ring.dropImports() }
+            swap.recover { adopt -> recoverKeys(ring, disk, root, adopt) }
             throw e
         }
         // Past the commit the import stands: what stops it here, the next start carries through.
         try {
-            swap.recover { adopt -> if (adopt) ring.adoptImports() else ring.dropImports() }
+            swap.recover { adopt -> recoverKeys(ring, disk, root, adopt) }
         } catch (e: IOException) {
             throw Unfinished(e)
         }
+    }
+
+    private fun readHistoryBox(zip: ZipInputStream): ByteArray {
+        val box = ByteArray(4097)
+        var size = 0
+        while (size < box.size) {
+            val read = zip.read(box, size, box.size - size)
+            if (read < 0) return box.copyOf(size)
+            size += read
+        }
+        throw IOException("history key box too large")
     }
 
     class Unfinished(cause: IOException) : IOException(cause.message, cause)

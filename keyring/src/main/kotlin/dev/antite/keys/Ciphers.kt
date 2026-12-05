@@ -43,5 +43,8 @@ object Ciphers {
         return open(Cipher256.of(boxed[0].toInt()), key, boxed.copyOfRange(1, 25), aad, boxed, 25, boxed.size - 25)
     }
 
-    fun boxCipher(boxed: ByteArray) = Cipher256.of(boxed[0].toInt())
+    fun boxCipher(boxed: ByteArray): Cipher256 {
+        if (boxed.isEmpty()) throw IOException("empty box")
+        return Cipher256.of(boxed[0].toInt())
+    }
 }

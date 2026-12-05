@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.os.Build
 import android.util.Log
+import androidx.core.content.IntentCompat
 import dev.antite.browser.l10n.T
 import java.io.File
 
@@ -46,7 +47,7 @@ class ShellInstallReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         when (val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
-                val confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java) ?: return
+                val confirm = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_INTENT, Intent::class.java) ?: return
                 // Android 10+ silently blocks starting the system confirmation while the browser is not on screen.
                 val shown = ActivityManager.RunningAppProcessInfo().also { ActivityManager.getMyMemoryState(it) }
                     .importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND

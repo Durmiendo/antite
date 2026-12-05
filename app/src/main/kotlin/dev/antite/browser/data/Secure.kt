@@ -8,6 +8,7 @@ import dev.antite.keys.Cipher256
 import dev.antite.keys.CoreKey
 import dev.antite.keys.Disk
 import dev.antite.keys.KeyCore
+import dev.antite.keys.HistoryKeys
 import dev.antite.keys.KeyRing
 import dev.antite.keys.RealDisk
 import java.io.File
@@ -49,6 +50,8 @@ object Secure {
             ring = it
         }
     }
+
+    fun historyKeys(context: Context) = HistoryKeys(disk(context), File(context.filesDir, HistoryKeys.DIRECTORY), Keystore)
 
     // XChaCha20 by default (decision 0013); AES stays a choice.
     fun cipher(context: Context): Cipher256 =

@@ -81,12 +81,12 @@ fun DialogHost(b: Browser) {
         is UiDialog.Message -> MessageDialog(d.title, d.message, d.icon, d.buttons, d.stacked, close)
         is UiDialog.Items -> ItemsDialog(d.title, d.items, close)
         is UiDialog.Checks -> ChecksDialog(d, close)
+        is UiDialog.VaultFiles -> if (b.vaultAccess.open) VaultFilesDialog(b.mediaVault, d, close) else LaunchedEffect(d) { close() }
         is UiDialog.Form -> FormDialog(d.title, d.message, d.fields, d.confirm, { d.onConfirm(it) }, close)
         is UiDialog.Engine -> EnginePromptDialog(d.prompt) { b.dialogs.remove(d) }
         is UiDialog.Password -> PasswordDialog(d, close)
     }
 }
-
 @Composable
 internal fun DialogTitleText(text: String?) = DialogTitle(text)
 

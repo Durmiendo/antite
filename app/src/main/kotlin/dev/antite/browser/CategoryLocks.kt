@@ -32,6 +32,7 @@ fun Browser.reconcileCategoryLocks() {
 // After leaving the browser the keys of locked categories go, and the history read with them.
 fun Browser.closeLockedCategories() {
     history.close()
+    closeSealedPages()
     categoryKeys.closeLocked()
 }
 

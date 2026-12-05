@@ -5,6 +5,7 @@ import dev.antite.keys.Cipher256
 import dev.antite.keys.CoreKey
 import dev.antite.keys.Disk
 import dev.antite.keys.EncryptedLog
+import dev.antite.keys.HistoryKeys
 import dev.antite.keys.deleteDurably
 import dev.antite.keys.renameDurably
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -24,6 +25,7 @@ class HistoryStore(
     private val dir: File,
     private val keyOf: (name: String) -> CoreKey,
     private val cipher: () -> Cipher256,
+    private val keys: HistoryKeys? = null,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     companion object {
@@ -41,7 +43,7 @@ class HistoryStore(
         @ProtoNumber(5) val visits: Int = 0,
     )
 
-    private class Book(val log: EncryptedLog, val index: HistoryIndex)
+    private class Book(val log: EncryptedLog, val index: HistoryIndex, val key: CoreKey? = null)
 
     private val books = HashMap<String, Book>()
 
@@ -66,6 +68,7 @@ class HistoryStore(
 
     private fun book(name: String): Book = books.getOrPut(name) {
         val key = keyOf(name)
+        keys?.let { return@getOrPut openProtected(name, key, it) }
         var log = EncryptedLog(disk, file(name), key, cipher)
         val records = try {
             log.read()
@@ -80,6 +83,41 @@ class HistoryStore(
         Book(log, index)
     }
 
+    private fun openProtected(name: String, wrapping: CoreKey, keys: HistoryKeys): Book {
+        val current = keys.current(name)
+        keys.prune(name, current)
+        val generation = current ?: run {
+            val old = file(name)
+            val records = if (disk.exists(old)) EncryptedLog(disk, old, wrapping, cipher).read() else emptyList()
+            keys.publish(name, wrapping, cipher()) { path, key ->
+                EncryptedLog(disk, path, key, cipher).apply { read(); appendAll(records) }
+            }
+        }
+        val key = keys.open(name, generation, wrapping)
+        var retained = false
+        try {
+            if (!disk.exists(generation.log)) throw java.io.IOException("history log missing")
+            val log = EncryptedLog(disk, generation.log, key, cipher)
+            val index = HistoryIndex(now)
+            log.read().forEach { decode(it)?.let(index::apply) }
+            disk.deleteDurably(file(name))
+            retained = true
+            return Book(log, index, key)
+        } finally {
+            if (!retained) key.close()
+        }
+    }
+
+    private fun eraseLegacy(name: String) {
+        val log = file(name)
+        disk.deleteDurably(log)
+        disk.deleteDurably(File(log.path + ".bad"))
+        disk.deleteDurably(File(log.path + ".new"))
+    }
+
+    private fun names(): Set<String> =
+        disk.list(dir).filter { it.extension == "log" }.map { it.nameWithoutExtension }.toSet() + keys?.names().orEmpty()
+
     private fun write(name: String, e: Event) {
         val b = book(name)
         b.log.append(encode(e))
@@ -93,11 +131,9 @@ class HistoryStore(
     // Every log with a record sealed in another cipher than the current one written again, all in the current one.
     @Synchronized
     fun recrypt() {
-        if (!disk.exists(dir)) return
         val target = cipher()
-        for (f in disk.list(dir)) {
-            if (!f.name.endsWith(".log")) continue
-            val b = book(f.name.removeSuffix(".log"))
+        for (name in names()) {
+            val b = book(name)
             if (b.log.ciphers.all { it == target }) continue
             b.log.rewrite(b.index.snapshot().map(::encode))
             b.index.compacted()
@@ -107,9 +143,8 @@ class HistoryStore(
     // Whether any log read so far holds a record in another cipher than the current one.
     @Synchronized
     fun needsRecrypt(): Boolean {
-        if (!disk.exists(dir)) return false
         val target = cipher()
-        return disk.list(dir).filter { it.name.endsWith(".log") }.any { f -> book(f.name.removeSuffix(".log")).log.ciphers.any { it != target } }
+        return names().any { name -> book(name).log.ciphers.any { it != target } }
     }
 
     @Synchronized
@@ -132,7 +167,18 @@ class HistoryStore(
     @Synchronized
     fun delete(e: Entry) {
         val url = e.url ?: return
-        write(e.extra ?: NONE, Event.Delete(url))
+        val name = e.extra ?: NONE
+        val protected = keys ?: return write(name, Event.Delete(url))
+        val working = book(name)
+        val next = HistoryIndex(now)
+        working.index.snapshot().forEach(next::apply)
+        next.apply(Event.Delete(url))
+        val wrapping = keyOf(name)
+        val published = protected.publish(name, wrapping, cipher()) { path, key ->
+            EncryptedLog(disk, path, key, cipher).apply { read(); appendAll(next.snapshot().map(::encode)) }
+        }
+        books.remove(name)?.key?.close()
+        protected.prune(name, published)
     }
 
     @Synchronized
@@ -150,18 +196,21 @@ class HistoryStore(
         fresh.forEach(b.index::apply)
     }
 
-    // The category is gone: its log is deleted (its key goes with the category's key file).
     @Synchronized
-    fun forget(category: CategoryId?) {
-        val name = nameOf(category)
-        books.remove(name)
-        disk.deleteDurably(file(name))
+    fun erase(categories: Collection<CategoryId?>) {
+        for (category in categories) {
+            val name = nameOf(category)
+            books.remove(name)?.key?.close()
+            eraseLegacy(name)
+            keys?.erase(name)
+        }
     }
 
     // Logs stay on the disk; they are read again, with their keys, on next use. The keys are the category keys,
     // closed by their owner.
     @Synchronized
     fun close() {
+        books.values.forEach { it.key?.close() }
         books.clear()
     }
 }

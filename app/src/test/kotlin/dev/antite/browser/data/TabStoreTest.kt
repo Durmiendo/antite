@@ -114,6 +114,53 @@ class TabStoreTest {
     }
 
     @Test
+    fun migrationRemovesThePlainFileAfterRestart() {
+        val old = File(tmp.root, "tabs.json").apply {
+            writeText("""{"tabs":[{"id":11,"url":"https://home.example/"},
+                {"id":12,"url":"https://work.example/","category":"work"}]}""")
+        }
+        locked += "work"
+        assertEquals(listOf(TabId(11)), store().load(all).tabs.map { it.tab.id })
+        assertTrue(old.exists())
+        keys.lock()
+        locked.clear()
+
+        assertEquals(listOf(TabId(11), TabId(12)), store().load(all).tabs.map { it.tab.id })
+        assertFalse("Plain tabs.json remains after both categories were migrated", old.exists())
+    }
+
+    @Test
+    fun clearingHistoryPreservesTabsAndTheirPreviews() {
+        val disk = RealDisk(tmp.root)
+        val historyDir = File(tmp.root, "history")
+        val history = HistoryStore(disk, historyDir, keys::key, { Cipher256.XCHACHA })
+        val tab = Tab.create(false).apply { url = "https://work.example/"; category = work }
+        val picture = byteArrayOf(1, 2, 3)
+        store().apply {
+            save(listOf(tab), tab)
+            flush()
+            writeThumb(work.value, tab.id, picture)
+        }
+        history.visit(work, tab.url, tab.title)
+        assertEquals(1, history.list(listOf(work), null, 10).size)
+        val log = File(historyDir, "work.log")
+        val bad = File(historyDir, "work.log.bad")
+        val pending = File(historyDir, "work.log.new")
+        log.copyTo(bad)
+        log.copyTo(pending)
+
+        history.erase(listOf(work))
+
+        assertFalse(log.exists())
+        assertFalse(bad.exists())
+        assertFalse(pending.exists())
+        assertTrue(history.list(listOf(work), null, 10).isEmpty())
+        val reopened = store()
+        assertEquals(listOf(tab.id), reopened.load(all).tabs.map { it.tab.id })
+        assertArrayEquals(picture, reopened.readThumb(work.value, tab.id))
+    }
+
+    @Test
     fun anUnreadableFileIsKeptAside() {
         File(tmp.root, "tabs").mkdirs()
         File(tmp.root, "tabs/-.tabs").writeBytes(byteArrayOf(2, 9, 9, 9))

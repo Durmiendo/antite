@@ -76,7 +76,7 @@ object EngineUpdates {
     private const val MAX_SIG_BYTES = 4096
 
     internal fun readLimited(input: InputStream, max: Int): ByteArray {
-        val bytes = input.readNBytes(max + 1)
+        val bytes = input.readPrefix(max + 1)
         if (bytes.size > max) throw IOException("response larger than $max bytes")
         return bytes
     }

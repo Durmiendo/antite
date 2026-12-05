@@ -111,7 +111,7 @@ fun Browser.clearData(cache: Boolean, siteData: Boolean, permissions: Boolean, h
         activity.lifecycleScope.launch {
             db.io {
                 eraseHistory(listOf<CategoryId?>(null) + categories.list.map { it.id })
-                clearClosed()
+                closedTabs.clear(listOf<CategoryId?>(null) + categories.list.map { it.id })
             }
         }
         tabs.forEach {
@@ -151,16 +151,20 @@ fun Browser.closePopup(tab: EngineTab) {
     tab.close()
 }
 
-fun Browser.restoreClosed(id: Long, url: String, title: String?, state: String?) {
+// Back in the category it was closed in.
+fun Browser.restoreClosed(id: Long) {
     overlay = Overlay.NONE
-    activity.lifecycleScope.launch { db.io { deleteClosed(id) } }
-    val t = Tab.create(false)
-    t.url = url
-    t.title = title ?: ""
-    t.state = state
-    tabs.add(t)
-    switchTo(t)
-    scheduleSave()
+    activity.lifecycleScope.launch {
+        val c = db.io { closedTabs.take(id) } ?: return@launch
+        val t = Tab.create(false)
+        t.url = c.url
+        t.title = c.title ?: ""
+        t.state = c.state
+        t.category = c.category?.takeIf { categories.byId(it) != null }
+        tabs.add(t)
+        switchTo(t)
+        scheduleSave()
+    }
 }
 
 fun Browser.clearDataDialog() = show(UiDialog.Checks(

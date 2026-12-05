@@ -22,18 +22,18 @@ class VaultAccess(private val b: Browser) {
     // password key mode only the password opens it.
     val open: Boolean get() = if (b.ring.mode.usesPassword) b.mediaVault.opened else b.locks.vaultUnlocked || !needsAuth()
 
-    fun unlock(then: () -> Unit = {}) {
+    fun unlock(cancelled: () -> Unit = {}, then: () -> Unit = {}) {
         val locks = b.locks
         if (b.ring.mode.usesPassword) {
             if (b.mediaVault.opened) return then()
-            return b.askPassword(T.keysUnlock, { locks.vaultUnlocked = true; then() })
+            return b.askPassword(T.keysUnlock, { locks.vaultUnlocked = true; then() }, cancelled)
         }
         if (locks.vaultUnlocked) return then()
         if (!needsAuth()) {
             locks.vaultUnlocked = true
             return then()
         }
-        Auth.require(b.activity, T.vaultUnlockReason, { locks.vaultUnlocked = true; then() }, {})
+        Auth.require(b.activity, T.vaultUnlockReason, { locks.vaultUnlocked = true; then() }, cancelled)
     }
 
     // A finished download moves in: the file is copied into the app's private folder, the original is dropped.

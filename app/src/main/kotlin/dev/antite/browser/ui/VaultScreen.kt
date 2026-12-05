@@ -1,10 +1,8 @@
 package dev.antite.browser.ui
 
 import android.app.KeyguardManager
-import android.util.LruCache
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,7 +19,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -46,10 +43,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.isSpecified
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -66,12 +61,8 @@ import dev.antite.browser.data.VaultFileId
 import dev.antite.browser.data.VaultFolderId
 import dev.antite.browser.l10n.T
 import dev.antite.browser.ring
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
-
-private val vaultThumbs = LruCache<VaultFileId, ImageBitmap>(48)
 
 private const val SORT = "vaultSort"
 private val TOP = VaultFolderId(-1L)
@@ -320,7 +311,6 @@ private fun VaultTile(
     b: Browser, i: MediaVault.Item, on: Boolean, drop: FolderDrop, modifier: Modifier, tap: () -> Unit, hold: () -> Unit,
     dropped: () -> Unit,
 ) {
-    val p = LocalPalette.current
     val coords = remember { arrayOfNulls<LayoutCoordinates>(1) }
     // The gesture outlives recompositions; it must call what the latest one passed, or a tap would see an old selection.
     val onTap by rememberUpdatedState(tap)
@@ -347,38 +337,6 @@ private fun VaultTile(
                 }
             },
     ) {
-        Box(
-            Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp)).background(p.pill)
-                .then(if (on) Modifier.border(3.dp, p.accent, RoundedCornerShape(12.dp)) else Modifier),
-            contentAlignment = Alignment.Center,
-        ) {
-            VaultThumb(b, i, Modifier.fillMaxSize())
-            if (on) Ico(R.drawable.ic_check_circle, p.accent, 26, Modifier.align(Alignment.TopEnd).padding(6.dp))
-        }
-        Text(i.name, color = p.text, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis,
-            modifier = Modifier.padding(start = 4.dp, top = 6.dp, end = 4.dp))
-    }
-}
-
-@Composable
-private fun VaultThumb(b: Browser, i: MediaVault.Item, modifier: Modifier) {
-    val waiting = i.id in b.mediaVault.pending
-    // Held per file: a tile handed another file (the next one slides in when a file moves away) must not keep the
-    // old picture, which produceState would. Asked again once a file from before the encryption has been encrypted.
-    var thumb by remember(i.id) { mutableStateOf(vaultThumbs.get(i.id)) }
-    LaunchedEffect(i.id, waiting) {
-        if (thumb == null) thumb = withContext(Dispatchers.IO) { thumbnail(b.mediaVault, i) }?.also { vaultThumbs.put(i.id, it) }
-    }
-    val bmp = thumb
-    if (bmp != null) {
-        Image(bmp, null, contentScale = ContentScale.Crop, modifier = modifier)
-    } else {
-        Box(modifier, contentAlignment = Alignment.Center) {
-            Ico(when {
-                i.mime.startsWith("video/") -> R.drawable.ic_videocam
-                i.mime.startsWith("image/") -> R.drawable.ic_image
-                else -> R.drawable.ic_description
-            }, size = 40)
-        }
+        VaultTileContent(b.mediaVault, i, on)
     }
 }

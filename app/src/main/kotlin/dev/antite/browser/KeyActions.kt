@@ -72,6 +72,7 @@ fun Browser.unlockSecrets(reason: String, ok: () -> Unit, cancelled: () -> Unit 
 fun Browser.lockKeys() {
     if (!ring.mode.usesPassword) return
     dropTabsForLock()
+    closeSealedPages()
     mediaVault.close()
     history.close()
     categoryKeys.lock()
@@ -129,6 +130,7 @@ private fun Browser.recryptAll(c: Cipher256, done: (error: String?, complete: Bo
             categoryKeys.rewrap()
             history.recrypt()
             store.recrypt()
+            recryptPages()
             if (ring.needsRewrap()) ring.rewrap()
             left = !mediaVault.opened || mediaVault.waitsForCipher(c)
         }) { e -> done(e, e == null && !left) }
