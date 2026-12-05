@@ -237,17 +237,15 @@ internal class GeckoTab(
 
             override fun onProgressChange(s: GeckoSession, progress: Int) = callbacks.onProgress(progress)
 
-            override fun onSecurityChange(s: GeckoSession, info: GeckoSession.ProgressDelegate.SecurityInformation) {
-                // Gecko can report a null host despite its nullability annotation.
-                val host: String? = info.host
+            override fun onSecurityChange(s: GeckoSession, info: GeckoSession.ProgressDelegate.SecurityInformation) =
                 callbacks.onSecurityChange(
                     SecurityInfo(
                         info.isSecure,
-                        host.orEmpty(),
+                        // Gecko can report a null host despite its nullability annotation.
+                        info.host.orEmpty(),
                         info.certificate?.issuerX500Principal?.name ?: "",
                     ),
                 )
-            }
 
             override fun onSessionStateChange(s: GeckoSession, state: GeckoSession.SessionState) =
                 callbacks.onStateChange(state.toString())
