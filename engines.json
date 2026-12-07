@@ -1,9 +1,47 @@
 {
   "format": 1,
-  "serial": 1794869202,
-  "published": "2026-11-16T22:46:42Z",
-  "expires": 1797461202,
+  "serial": 1796628751,
+  "published": "2026-12-07T07:32:31Z",
+  "expires": 1799220751,
   "engines": [
+    {
+      "id": "gecko-release",
+      "type": "gecko",
+      "api": 4,
+      "channel": "release",
+      "version": "161.0.20261130185826.3",
+      "minShell": 19,
+      "adapter": {
+        "url": [
+          "https://github.com/Durmiendo/antite/releases/download/engine-161.0.20261130185826.3/gecko-161.0.20261130185826.3-adapter.zip"
+        ],
+        "size": 648574,
+        "sha256": "b496464b72140fc0a81875664b046bb03b180b41d5fb6dcb04aef29bb0e70bc0"
+      },
+      "upstream": {
+        "arm64-v8a": {
+          "url": [
+            "https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview-arm64-v8a/161.0.20261130185826/geckoview-arm64-v8a-161.0.20261130185826.aar"
+          ],
+          "size": 93448531,
+          "sha256": "67fd35c045a22df6bdd3bd9b89ade55028826a5af487ce6c9c6c680801d28c37"
+        },
+        "armeabi-v7a": {
+          "url": [
+            "https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview-armeabi-v7a/161.0.20261130185826/geckoview-armeabi-v7a-161.0.20261130185826.aar"
+          ],
+          "size": 90523333,
+          "sha256": "e3c68adbcb4ad6ef278452b05d0af3c999d1ee017f75bcf2c53de843516c4642"
+        },
+        "x86_64": {
+          "url": [
+            "https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview-x86_64/161.0.20261130185826/geckoview-x86_64-161.0.20261130185826.aar"
+          ],
+          "size": 98515189,
+          "sha256": "eb3f1dcad1898e66f4377abb4e35c8a63d22ec2420618efbbb7b76ce3ee8476c"
+        }
+      }
+    },
     {
       "id": "gecko-release",
       "type": "gecko",
@@ -44,28 +82,28 @@
     }
   ],
   "shell": {
-    "version": 16,
+    "version": 19,
     "apk": {
       "arm64-v8a": {
         "url": [
-          "https://github.com/Durmiendo/antite/releases/download/shell-16/antite-16.apk"
+          "https://github.com/Durmiendo/antite/releases/download/shell-19/antite-19.apk"
         ],
-        "size": 15030547,
-        "sha256": "d1615df08e0fd50333112b734ac9d31ca7d63c772294f6fc5358531bf3eff951"
+        "size": 14231001,
+        "sha256": "cd7d241a7620aacff0c9de97e1c5b5c440390927237c4e461a11e403df35f492"
       },
       "armeabi-v7a": {
         "url": [
-          "https://github.com/Durmiendo/antite/releases/download/shell-16/antite-16.apk"
+          "https://github.com/Durmiendo/antite/releases/download/shell-19/antite-19.apk"
         ],
-        "size": 15030547,
-        "sha256": "d1615df08e0fd50333112b734ac9d31ca7d63c772294f6fc5358531bf3eff951"
+        "size": 14231001,
+        "sha256": "cd7d241a7620aacff0c9de97e1c5b5c440390927237c4e461a11e403df35f492"
       },
       "x86_64": {
         "url": [
-          "https://github.com/Durmiendo/antite/releases/download/shell-16/antite-16.apk"
+          "https://github.com/Durmiendo/antite/releases/download/shell-19/antite-19.apk"
         ],
-        "size": 15030547,
-        "sha256": "d1615df08e0fd50333112b734ac9d31ca7d63c772294f6fc5358531bf3eff951"
+        "size": 14231001,
+        "sha256": "cd7d241a7620aacff0c9de97e1c5b5c440390927237c4e461a11e403df35f492"
       }
     }
   }
