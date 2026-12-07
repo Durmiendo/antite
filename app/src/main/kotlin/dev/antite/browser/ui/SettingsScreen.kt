@@ -1,7 +1,6 @@
 package dev.antite.browser.ui
 
 import android.content.Intent
-import android.provider.DocumentsContract
 import androidx.annotation.DrawableRes
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -19,7 +18,6 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.lifecycle.lifecycleScope
 import dev.antite.browser.Auth
 import dev.antite.browser.Browser
 import dev.antite.browser.BuildConfig
@@ -28,20 +26,16 @@ import dev.antite.browser.FormField
 import dev.antite.browser.Overlay
 import dev.antite.browser.R
 import dev.antite.browser.UiDialog
+import dev.antite.browser.exportAll
+import dev.antite.browser.importAll
 import dev.antite.browser.Urls
-import dev.antite.browser.data.Categories
 import dev.antite.browser.data.CustomValues
 import dev.antite.browser.data.Option
 import dev.antite.browser.data.Options
-import dev.antite.browser.data.Secure
+import dev.antite.browser.data.TabsPage
 import dev.antite.browser.l10n.T
 import dev.antite.browser.service.Downloads
-import dev.antite.keys.BackupCipher
-import dev.antite.keys.WrongPasswordException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 internal class Page(val title: String, val content: @Composable (Nav) -> Unit)
 
@@ -78,9 +72,9 @@ fun SettingsScreen(b: Browser, shown: Boolean) {
         stack += root
         stack += Page(tabs.title) { Screen(b, it, tabs) }
         when (key) {
-            Categories.ALL -> {}
-            Categories.INCOGNITO -> incognitoPage(b).let { pg -> stack += Page(pg.title) { Screen(b, it, pg) } }
-            else -> b.categories.byId(key)?.let { c ->
+            TabsPage.Unsorted, TabsPage.All -> {}
+            TabsPage.Incognito -> incognitoPage(b).let { pg -> stack += Page(pg.title) { Screen(b, it, pg) } }
+            is TabsPage.Of -> b.categories.byId(key.id)?.let { c ->
                 val mine = categoriesPage(b)
                 stack += Page(mine.title) { Screen(b, it, mine) }
                 stack += Page(c.name) { CategoryPage(b, it, c) }
@@ -124,7 +118,7 @@ internal class Custom(val field: String, val kind: FormField.Kind, val fits: (St
 internal fun number(parse: (String) -> Int?, min: Int, max: Int, show: (String) -> String = { it }) =
     Custom(T.customNumberField(min = min, max = max), FormField.Kind.NUMBER, { parse(it) != null }, show)
 
-internal fun hostOf(url: String): String = runCatching { java.net.URI(url.replace("%s", "q")).host }.getOrNull() ?: url
+internal fun hostOf(url: String): String = try { java.net.URI(url.replace("%s", "q")).host ?: url } catch (e: java.net.URISyntaxException) { url }
 
 internal fun <T> LazyListScope.choice(b: Browser, nav: Nav, title: String, key: String, options: List<Option<T>>, def: Int,
                                      engine: Boolean, custom: Custom? = null, after: () -> Unit = {}) {
@@ -325,59 +319,6 @@ internal fun transferPage(b: Browser) = SettingsPage(T.settingsTransfer) {
     note(T.transferNote)
 }
 
-internal fun exportAll(b: Browser) {
-    val name = "antite-" + java.time.LocalDate.now() + ".antite"
-    b.activity.createDocument(name, "application/octet-stream") { uri ->
-        if (uri == null) return@createDocument
-        var started = false
-        b.show(UiDialog.Form(T.transferFilePassword, T.transferFilePasswordNote, listOf(
-            FormField(T.promptPassword, kind = FormField.Kind.PASSWORD),
-            FormField(T.transferRepeatPassword, kind = FormField.Kind.PASSWORD),
-        ), T.transferExportAction, { v ->
-            when {
-                v[0].isEmpty() -> b.toast(T.transferEnterPassword).let { false }
-                v[0] != v[1] -> b.toast(T.transferPasswordsDiffer).let { false }
-                else -> {
-                    started = true
-                    b.startTransfer(true, uri, v[0].toCharArray())
-                    true
-                }
-            }
-        }, onDismiss = {
-            if (!started) runCatching { DocumentsContract.deleteDocument(b.activity.contentResolver, uri) }
-        }))
-    }
-}
-
-internal fun importAll(b: Browser) = b.activity.openDocument(listOf("application/octet-stream")) { uri ->
-    if (uri == null) return@openDocument
-    b.show(UiDialog.Form(T.transferPasswordOfFile, null, listOf(FormField(T.promptPassword, kind = FormField.Kind.PASSWORD)), T.actionNext, { v ->
-        val password = v[0].toCharArray()
-        b.activity.lifecycleScope.launch {
-            val error = withContext(Dispatchers.Default) {
-                try {
-                    b.activity.contentResolver.openInputStream(uri)!!.use { BackupCipher.decrypt(it, password, Secure.Argon2).read() }
-                    null
-                } catch (e: WrongPasswordException) {
-                    T.transferWrongPassword
-                } catch (e: Exception) {
-                    T.transferNotABackup
-                }
-            }
-            if (error != null) {
-                password.fill(' ')
-                return@launch b.toast(error)
-            }
-            b.show(UiDialog.Message(T.transferReplaceTitle,
-                T.transferReplaceText,
-                buttons = listOf(DialogButton(T.actionCancel) { password.fill(' ') },
-                    DialogButton(T.transferImportAction) { b.startTransfer(false, uri, password) }),
-                onDismiss = { password.fill(' ') }))
-        }
-        true
-    }))
-}
-
 internal fun homeSummary(b: Browser) =
     if (b.prefs.int("homeMode", 0) == 0) T.tabNew else b.prefs.string("homeUrl", "")
 
@@ -422,9 +363,12 @@ internal fun tabsPage(b: Browser) = SettingsPage(T.settingsTabs) { nav ->
     note(T.tabsLiveNote)
     section(T.tabsSectionSwitcher)
     choice(b, nav, T.tabsLayout, "tabLayout", Options.tabLayouts, 0, false)
+    toggle(b, T.tabsShowAll, null, "tabShowAll", false, false)
     toggle(b, T.tabsCountTotal, null, "tabCountTotal", true, false)
     toggle(b, T.tabsCountEach, null, "tabCountEach", false, false)
     section(T.settingsCategories)
+    choice(b, nav, T.categoryUnlockFallback, "categoryUnlockFallback",
+        listOf(Option(T.categoryFallbackLast, 0), Option(T.categoryFallbackNew, 1)), 0, false)
     page(b, nav, categoriesPage(b), T.categoriesSummary(count = b.categories.list.size))
     page(b, nav, incognitoPage(b), T.incognitoSummary)
     section(T.tabsSectionSiteData)

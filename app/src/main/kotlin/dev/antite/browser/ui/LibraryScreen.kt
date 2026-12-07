@@ -42,12 +42,14 @@ import dev.antite.browser.LibraryKind
 import dev.antite.browser.R
 import dev.antite.browser.UiDialog
 import dev.antite.browser.Urls
-import dev.antite.browser.data.Categories
+import dev.antite.browser.data.CategoryId
 import dev.antite.browser.data.Db
 import dev.antite.browser.data.Entry
 import dev.antite.browser.l10n.T
 import dev.antite.browser.restoreClosed
 import dev.antite.browser.service.Downloads
+import dev.antite.browser.showForCategory
+import dev.antite.browser.unlockCategory
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -61,10 +63,11 @@ fun ago(time: Long): String {
 fun LibraryScreen(b: Browser, shown: Boolean) {
     val p = LocalPalette.current
     val kind = b.libraryKind
-    var filter by remember { mutableStateOf("") }
     // Each list is kept from its last load, so a page opens with it at once and only refreshes it.
-    val lists = remember { mutableStateMapOf<LibraryKind, List<Entry>>() }
-    var found by remember { mutableStateOf<Pair<LibraryKind, List<Entry>>?>(null) }
+    val accessRevision = b.locks.categoryRevision
+    var filter by remember(accessRevision) { mutableStateOf("") }
+    val lists = remember(accessRevision) { mutableStateMapOf<LibraryKind, List<Entry>>() }
+    var found by remember(accessRevision) { mutableStateOf<Pair<LibraryKind, List<Entry>>?>(null) }
     var reload by remember { mutableIntStateOf(0) }
     var closes by remember { mutableIntStateOf(0) }
     val downloadsRevision = b.downloads.revision.intValue
@@ -72,16 +75,17 @@ fun LibraryScreen(b: Browser, shown: Boolean) {
         when (k) {
             LibraryKind.HISTORY -> b.historyOr(emptyList()) { list(b.historyCategories(), f, 2000) }
             LibraryKind.BOOKMARKS -> bookmarks(f)
-            LibraryKind.CLOSED -> closed(f)
+            LibraryKind.CLOSED -> b.closedTabs.list(b.historyCategories(), f)
             LibraryKind.DOWNLOADS -> downloads(f)
         }
     }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(accessRevision) {
         for (k in LibraryKind.entries) if (k !in lists) lists[k] = load(k, "")
     }
     val scope = b.historyScope
-    val scopeLocked = kind == LibraryKind.HISTORY && b.categoryLocked(scope.takeIf { it != Categories.ALL })
-    LaunchedEffect(kind, filter, reload, downloadsRevision, shown, scope, scopeLocked) {
+    val scoped = kind == LibraryKind.HISTORY || kind == LibraryKind.CLOSED
+    val scopeLocked = scoped && b.categoryLocked(scope)
+    LaunchedEffect(kind, filter, reload, downloadsRevision, shown, scope, scopeLocked, accessRevision) {
         if (!shown && kind in lists) return@LaunchedEffect
         if (filter.isEmpty()) {
             lists[kind] = load(kind, "")
@@ -98,7 +102,11 @@ fun LibraryScreen(b: Browser, shown: Boolean) {
         found = null
         closes++
     }
-    val items = if (filter.isEmpty()) lists[kind].orEmpty() else found?.takeIf { it.first == kind }?.second.orEmpty()
+    val cached = if (filter.isEmpty()) lists[kind].orEmpty() else found?.takeIf { it.first == kind }?.second.orEmpty()
+    val items = if (scoped || kind == LibraryKind.DOWNLOADS) cached.filter { entry ->
+        val id = entry.category
+        (!scoped || scope == null || scope == id) && !b.categoryLocked(id)
+    } else cached
     val loaded = if (filter.isEmpty()) kind in lists else found?.first == kind
     fun change(write: Db.() -> Unit) {
         b.activity.lifecycleScope.launch {
@@ -127,10 +135,19 @@ fun LibraryScreen(b: Browser, shown: Boolean) {
     }
 
     fun open(e: Entry, newTab: Boolean) {
+        val id = e.category
+        if (b.categoryLocked(id)) return
         when (kind) {
-            LibraryKind.CLOSED -> b.restoreClosed(e.id, e.url ?: return, e.title, e.extra)
+            LibraryKind.CLOSED -> b.restoreClosed(e.id, id)
             LibraryKind.DOWNLOADS -> b.downloads.open(e)
-            else -> {
+            LibraryKind.HISTORY -> {
+                val url = e.url ?: return
+                b.overlay = dev.antite.browser.Overlay.NONE
+                val current = b.current
+                if (!newTab && current != null && !current.incognito && current.category == id) b.load(url, false)
+                else b.openTab(url, false, null, true, id)
+            }
+            LibraryKind.BOOKMARKS -> {
                 b.overlay = dev.antite.browser.Overlay.NONE
                 b.load(e.url ?: return, newTab)
             }
@@ -157,7 +174,7 @@ fun LibraryScreen(b: Browser, shown: Boolean) {
             LibraryKind.CLOSED -> listOf(
                 DialogButton(T.actionRestore) { open(e, false) },
                 DialogButton(T.actionCopyLink) { b.activity.copy(e.url ?: "") },
-                DialogButton(T.libraryRemoveFromList) { change { deleteClosed(e.id) } },
+                DialogButton(T.libraryRemoveFromList) { change { b.closedTabs.take(e.id) } },
             )
             LibraryKind.DOWNLOADS -> if (Downloads.loading(e)) listOf(
                 DialogButton(T.libraryCancelDownload) { b.downloads.cancel(e) },
@@ -168,14 +185,19 @@ fun LibraryScreen(b: Browser, shown: Boolean) {
                 add(DialogButton(T.libraryDropFromList) { change { deleteDownload(e.id) } })
             }
         }
-        b.show(UiDialog.Items(name, list))
+        val id = e.category
+        val version = b.locks.categoryVersion(id)
+        b.showForCategory(id, UiDialog.Items(name, list.map { action ->
+            DialogButton(action.label) { if (b.locks.categoryAccess(id, version)) action.action() }
+        }))
     }
 
     fun clearAll() = when (kind) {
         LibraryKind.HISTORY -> b.confirm(T.libraryClearHistory, T.actionDelete) { change { b.eraseHistory(b.historyCategories()) } }
-        LibraryKind.CLOSED -> change { clearClosed() }
+        LibraryKind.CLOSED -> change { b.closedTabs.clear(b.historyCategories()) }
         LibraryKind.DOWNLOADS -> b.confirm(T.libraryClearDownloads, T.actionClear) {
-            change { clearDownloads() }
+            val access = b.openCategories().filterNotNull().associateWith(b.locks::categoryVersion)
+            change { clearDownloads(access.filter { (id, version) -> b.locks.categoryAccess(id, version) }.keys) }
         }
         LibraryKind.BOOKMARKS -> {}
     }
@@ -185,7 +207,7 @@ fun LibraryScreen(b: Browser, shown: Boolean) {
             if (kind != LibraryKind.BOOKMARKS) TextButton(onClick = ::clearAll) { Text(T.actionClear, color = p.accent) }
         }) {
             item { SearchField(filter) { filter = it } }
-            if (kind == LibraryKind.HISTORY && b.categories.list.isNotEmpty()) item { HistoryScope(b) }
+            if (scoped && b.categories.list.isNotEmpty()) item { HistoryScope(b) }
             if (scopeLocked) b.categories.byId(scope)?.let { note(T.categoryLocked(name = it.name)) }
             else if (loaded && items.isEmpty()) note(empty)
             if (kind == LibraryKind.DOWNLOADS && b.prefs.int("dlLayout", 0) == 1) {
@@ -193,7 +215,7 @@ fun LibraryScreen(b: Browser, shown: Boolean) {
                 return@PageScaffold
             }
             // History of several categories together may repeat an id: the category keeps keys apart.
-            items(items, key = { "${it.extra}/${it.id}" }) { e ->
+            items(items, key = { "${it.category}/${it.id}" }) { e ->
                 val host = Urls.host(e.url)
                 val sub = when (kind) {
                     LibraryKind.HISTORY -> "$host · ${ago(e.time)}"
@@ -208,7 +230,7 @@ fun LibraryScreen(b: Browser, shown: Boolean) {
                         if (kind == LibraryKind.DOWNLOADS) Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
                             MediaThumb(b, e, Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)), 80) { Ico(icon) }
                         } else {
-                            val bmp = b.icons.get(host)
+                            val bmp = b.icons.get(e.category, host)
                             if (bmp != null) SiteIcon(bmp, host, 24) else Ico(icon)
                         }
                     },
@@ -222,11 +244,11 @@ fun LibraryScreen(b: Browser, shown: Boolean) {
 @Composable
 private fun HistoryScope(b: Browser) {
     val p = LocalPalette.current
-    val all = listOf(Categories.ALL to T.tabsAll) + b.categories.list.map { it.id to it.name }
+    val all = listOf<Pair<CategoryId?, String>>(null to T.tabsAll) + b.categories.list.map { it.id to it.name }
     LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        items(all, key = { it.first }) { (key, name) ->
+        items(all, key = { it.first?.value ?: "" }) { (key, name) ->
             val selected = b.historyScope == key
-            val locked = key != Categories.ALL && b.categoryLocked(key)
+            val locked = key != null && b.categoryLocked(key)
             Row(
                 Modifier.height(34.dp).clip(RoundedCornerShape(17.dp)).background(if (selected) p.accent else Color.Transparent)
                     .then(if (selected) Modifier else Modifier.border(1.dp, p.divider, RoundedCornerShape(17.dp)))

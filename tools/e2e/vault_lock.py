@@ -24,10 +24,18 @@ def open_vault(d):
     time.sleep(1.5)
 
 
+def wait_prompt(d):
+    end = time.monotonic() + 15
+    while time.monotonic() < end:
+        focus = d.shell("dumpsys window | grep mCurrentFocus")
+        if "BiometricPrompt" in focus or "ConfirmLock" in focus:
+            return
+        time.sleep(0.3)
+    d.fail("storage did not request device authentication directly")
+
+
 def unlock(d):
-    if d.find("Разблокировать", exact=True) is not None:
-        d.tap("Разблокировать", exact=True)
-    time.sleep(2)
+    wait_prompt(d)
     d.type(PIN)
     d.shell("input keyevent 66")
     time.sleep(2.5)
@@ -51,19 +59,18 @@ def main():
         if d.find("Хранилище заблокировано") is not None:
             d.fail("storage locked again right after unlocking")
         d.wait("Защищённое хранилище")
-        print("2. leave the app and come back: locked")
+        print("2. leave the app and come back: authentication is requested again")
         d.shell("input keyevent HOME")
         time.sleep(2)
         d.shell(f"am start -n {PACKAGE}/.MainActivity")
         time.sleep(2)
-        if "keyguard" in d.top_activity().lower() or d.find("PIN") is not None:
-            d.type(PIN)
-            d.shell("input keyevent 66")
-            time.sleep(2)
-        if d.find("Хранилище заблокировано") is None:
-            open_vault(d)
-            d.wait("Хранилище заблокировано")
-        print("OK: stays open after unlock, locks after leaving")
+        wait_prompt(d)
+        for _ in range(3):
+            d.shell("input keyevent BACK")
+            if d.find("Меню", exact=True) is not None:
+                break
+        d.wait("Меню", exact=True)
+        print("OK: opens after authentication and returns to the browser on cancellation")
     finally:
         d.shell(f"locksettings clear --old {PIN}", check=False)
 

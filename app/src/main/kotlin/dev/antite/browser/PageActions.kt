@@ -2,8 +2,10 @@ package dev.antite.browser
 
 import android.net.Uri
 import androidx.lifecycle.lifecycleScope
+import dev.antite.browser.data.CategoryId
 import dev.antite.browser.data.Tab
 import dev.antite.browser.l10n.T
+import dev.antite.browser.lang.catching
 import dev.antite.engine.ContextInfo
 import dev.antite.engine.DataKind
 import dev.antite.engine.EngineTab
@@ -27,7 +29,9 @@ fun Browser.find(text: String?, backwards: Boolean = false) {
         findResult = ""
         return
     }
-    tab.find(text, backwards) { cur, total -> findResult = if (total > 0) "$cur/$total" else "0/0" }
+    tab.find(text, backwards) { cur, total ->
+        if (findVisible && current?.engineTab === tab) findResult = if (total > 0) "$cur/$total" else "0/0"
+    }
 }
 
 fun Browser.toggleDesktop(t: Tab) {
@@ -72,7 +76,7 @@ fun Browser.toggleBookmark(t: Tab) {
 }
 
 fun Browser.bookmarkAllTabs() {
-    val pages = tabs.filter { !it.incognito && Urls.isWeb(it.url) }
+    val pages = tabs.filter { !it.incognito && !tabLocked(it) && Urls.isWeb(it.url) }
     val data = pages.map { it.url to it.title }
     activity.lifecycleScope.launch { db.io { data.forEach { addBookmark(it.first, it.second) } } }
     pages.forEach { it.bookmarked = true }
@@ -80,51 +84,57 @@ fun Browser.bookmarkAllTabs() {
 }
 
 fun Browser.translate(t: Tab) {
-    if (!Urls.isWeb(t.url)) return
+    if (tabLocked(t) || !Urls.isWeb(t.url)) return
     val s = ensureSession(t)
+    val allowed = { current === t && t.engineTab === s && !tabLocked(t) }
     if (t.translated) {
-        s.restoreOriginal { t.translated = false }
+        s.restoreOriginal { if (allowed()) t.translated = false }
         return
     }
     val to = prefs.translateTarget
     val from = t.docLang
     if (!from.isNullOrEmpty()) {
-        runTranslation(s, from, to)
+        runTranslation(s, from, to, allowed)
         return
     }
     val tr = translation ?: return toast(T.translateUnavailable)
     tr.supported({ fromList, _ ->
-        show(UiDialog.Items(T.translatePageLanguage, fromList.map { l -> DialogButton(l.name) { runTranslation(s, l.code, to) } }))
-    }, { toast(T.translateUnavailable) })
+        if (allowed()) showForCategory(t.category, UiDialog.Items(T.translatePageLanguage, fromList.map { l ->
+            DialogButton(l.name) { if (allowed()) runTranslation(s, l.code, to, allowed) }
+        }))
+    }, { if (allowed()) toast(T.translateUnavailable) })
 }
 
-internal fun Browser.runTranslation(s: EngineTab, from: String, to: String) {
+private fun Browser.runTranslation(s: EngineTab, from: String, to: String, allowed: () -> Boolean) {
     if (from == to) return toast(T.translateSameLanguage)
     toast(T.translateInProgress)
-    s.translate(from, to) { err -> if (err != null) toast(T.translateFailed(reason = err)) }
+    s.translate(from, to) { err -> if (err != null && allowed()) toast(T.translateFailed(reason = err)) }
 }
 
 fun Browser.clearData(cache: Boolean, siteData: Boolean, permissions: Boolean, history: Boolean) {
     if (cache) icons.clear()
-    if (history) {
-        activity.lifecycleScope.launch {
-            db.io {
-                eraseHistory(listOf<String?>(null) + categories.list.map { it.id })
-                clearClosed()
-            }
-        }
-        tabs.forEach {
-            it.engineTab?.purgeHistory()
-            it.state = null
-        }
-        scheduleSave()
-    }
     val kinds = buildSet {
         if (cache) add(DataKind.CACHE)
         if (siteData) add(DataKind.COOKIES_AND_SITE_DATA)
         if (permissions) add(DataKind.PERMISSIONS)
     }
-    engine.storage.clear(kinds) { ok -> toast(if (ok) T.clearDataDone else T.clearDataFailed) }
+    activity.lifecycleScope.launch {
+        val historyCleared = !history || catching {
+            val ids = listOf<CategoryId?>(null) + categories.list.map { it.id }
+            db.io {
+                eraseHistory(ids)
+                closedTabs.clearAll()
+                clearLegacyBrowsingData()
+            }
+            tabs.forEach {
+                it.engineTab?.purgeHistory()
+                it.state = null
+            }
+            saveNow()
+            store.awaitWrites()
+        }.isSuccess
+        engine.storage.clear(kinds) { ok -> toast(if (ok && historyCleared) T.clearDataDone else T.clearDataFailed) }
+    }
 }
 
 fun Browser.openExtensionsMenu() {
@@ -150,16 +160,24 @@ fun Browser.closePopup(tab: EngineTab) {
     tab.close()
 }
 
-fun Browser.restoreClosed(id: Long, url: String, title: String?, state: String?) {
+// Back in the category it was closed in.
+fun Browser.restoreClosed(id: Long, category: CategoryId?) {
+    val version = locks.categoryVersion(category)
     overlay = Overlay.NONE
-    activity.lifecycleScope.launch { db.io { deleteClosed(id) } }
-    val t = Tab.create(false)
-    t.url = url
-    t.title = title ?: ""
-    t.state = state
-    tabs.add(t)
-    switchTo(t)
-    scheduleSave()
+    activity.lifecycleScope.launch {
+        val c = db.io {
+            if (locks.categoryAccess(category, version)) closedTabs.take(id, category) else null
+        } ?: return@launch
+        if (!locks.categoryAccess(category, version)) return@launch
+        val t = Tab.create(false)
+        t.url = c.url
+        t.title = c.title ?: ""
+        t.state = c.state
+        t.category = c.category?.takeIf { categories.byId(it) != null }
+        tabs.add(t)
+        switchTo(t)
+        scheduleSave()
+    }
 }
 
 fun Browser.clearDataDialog() = show(UiDialog.Checks(
@@ -183,7 +201,7 @@ fun Browser.pageInfo() {
         }
         if (t.incognito) append("\n\n").append(T.pageInfoIncognito)
     }
-    show(UiDialog.Message(
+    showForCategory(t.category, UiDialog.Message(
         title = host ?: T.menuPageInfo,
         message = text,
         buttons = buildList {
@@ -201,7 +219,7 @@ internal fun Browser.issuerName(dn: String): String {
     return dn
 }
 
-fun Browser.showContextMenu(t: Tab, info: ContextInfo) {
+fun Browser.showContextMenu(t: Tab, info: ContextInfo, valid: () -> Boolean) {
     val items = mutableListOf<DialogButton>()
     val link = info.linkUrl
     val src = info.srcUrl
@@ -217,14 +235,19 @@ fun Browser.showContextMenu(t: Tab, info: ContextInfo) {
         }
         items += DialogButton(T.contextShareLink) { activity.share(link, null) }
     }
-    if (src != null && info.isImage) {
-        items += DialogButton(T.contextOpenImage) { openTab(src, t.incognito, t, false) }
+    if (info.isImage) {
+        if (src != null) items += DialogButton(T.contextOpenImage) { openTab(src, t.incognito, t, false) }
         items += DialogButton(T.contextDownloadImage) {
-            engine.download(src, t.url, t.incognito) { r ->
-                if (r != null) downloads.start(r, t) else toast(T.contextDownloadImageFailed)
+            val save = info.saveImage
+            if (save == null) return@DialogButton toast(T.contextDownloadImageFailed)
+            save { r ->
+                if (!valid()) r?.let { downloads.closeBody(it.body) }
+                else if (r != null) downloads.start(r, t) else toast(T.contextDownloadImageFailed)
             }
         }
-        items += DialogButton(T.contextCopyImageAddress) { activity.copy(src) }
+        if (src != null) items += DialogButton(T.contextCopyImageAddress) { activity.copy(src) }
     }
-    if (items.isNotEmpty()) show(UiDialog.Items(link ?: src, items))
+    if (items.isNotEmpty()) showForCategory(t.category, UiDialog.Items((link ?: src)?.take(240), items.map { item ->
+        DialogButton(item.label) { if (valid()) item.action() }
+    }))
 }

@@ -12,13 +12,15 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.caverock.androidsvg.SVG
+import dev.antite.browser.lang.catching
+import dev.antite.browser.lang.decodedOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
-class TabCategory(val id: String, name: String, color: Int, icon: String?, protectDownloads: Boolean = false, locked: Boolean = false) {
+class TabCategory(val id: CategoryId, name: String, color: Int, icon: String?, protectDownloads: Boolean = false, locked: Boolean = false) {
     var name by mutableStateOf(name)
     var color by mutableStateOf(color)
     // File name under files/categories, or null for no icon.
@@ -27,16 +29,16 @@ class TabCategory(val id: String, name: String, color: Int, icon: String?, prote
     var protectDownloads by mutableStateOf(protectDownloads)
     // Its tabs show only after the device unlock, like locked incognito tabs.
     var locked by mutableStateOf(locked)
+    var closeMode by mutableStateOf(CategoryCloseMode.STRICT)
+    var downloadSubfolder by mutableStateOf<DownloadSubfolder?>(null)
     // A container id: new tabs of the category open in it.
-    var container by mutableStateOf<String?>(null)
+    var container by mutableStateOf<ContainerId?>(null)
 }
 
-// The user's tab categories, in strip order. "All" and incognito are not stored: they always exist.
+// The user's tab categories, in strip order.
 class Categories(private val context: Context, private val prefs: Prefs) {
     companion object {
         const val PREF = "tabCategories"
-        const val ALL = "all"
-        const val INCOGNITO = "incognito"
         private const val ICON_PX = 96
         val COLORS = listOf(
             0xFF8AB4F8.toInt(), 0xFF81C995.toInt(), 0xFFFDD663.toInt(), 0xFFF28B82.toInt(), 0xFFFCAD70.toInt(),
@@ -48,31 +50,38 @@ class Categories(private val context: Context, private val prefs: Prefs) {
     val list = mutableStateListOf<TabCategory>()
 
     init {
-        runCatching {
+        catching {
             val arr = JSONArray(prefs.string(PREF, "[]"))
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
-                list += TabCategory(o.getString("id"), o.optString("name"), o.optInt("color", COLORS[0]),
+                val id = CategoryId.parse(o.getString("id")) ?: continue
+                list += TabCategory(id, o.optString("name"), o.optInt("color", COLORS[0]),
                     o.optString("icon").ifEmpty { null }, o.optBoolean("protect"), o.optBoolean("lock"))
-                    .apply { container = o.optString("container").ifEmpty { null } }
+                    .apply {
+                        container = ContainerId.parse(o.optString("container"))
+                        closeMode = CategoryCloseMode.entries.firstOrNull { it.name == o.optString("closeMode") } ?: CategoryCloseMode.STRICT
+                        downloadSubfolder = DownloadSubfolder.parse(o.optString("downloadSubfolder"))
+                    }
             }
         }.onFailure { Log.w("Antite", "tab categories unreadable", it) }
     }
 
-    fun byId(id: String?) = list.firstOrNull { it.id == id }
+    fun byId(id: CategoryId?) = list.firstOrNull { it.id == id }
 
     fun save() {
         val arr = JSONArray()
         list.forEach { c ->
-            arr.put(JSONObject().put("id", c.id).put("name", c.name).put("color", c.color).put("protect", c.protectDownloads).put("lock", c.locked)
+            arr.put(JSONObject().put("id", c.id.value).put("name", c.name).put("color", c.color).put("protect", c.protectDownloads).put("lock", c.locked)
                 .apply { c.icon?.let { put("icon", it) } }
-                .apply { c.container?.let { put("container", it) } })
+                .apply { c.container?.let { put("container", it.value) } }
+                .apply { if (c.closeMode != CategoryCloseMode.STRICT) put("closeMode", c.closeMode.name) }
+                .apply { c.downloadSubfolder?.let { put("downloadSubfolder", it.toString()) } })
         }
         prefs.edit { putString(PREF, arr.toString()) }
     }
 
     fun add(name: String): TabCategory {
-        val c = TabCategory(UUID.randomUUID().toString(), name, COLORS[list.size % COLORS.size], null)
+        val c = TabCategory(CategoryId(UUID.randomUUID().toString()), name, COLORS[list.size % COLORS.size], null)
         list += c
         save()
         return c
@@ -104,7 +113,7 @@ class Categories(private val context: Context, private val prefs: Prefs) {
         dir.mkdirs()
         val name = "${c.id}-${System.currentTimeMillis()}.$ext"
         val file = File(dir, name)
-        runCatching { context.contentResolver.openInputStream(uri)!!.use { input -> file.outputStream().use { input.copyTo(it) } } }
+        catching { context.contentResolver.openInputStream(uri)!!.use { input -> file.outputStream().use { input.copyTo(it) } } }
             .onFailure { file.delete(); return null }
         if (bitmap(file) == null) {
             file.delete()
@@ -132,7 +141,7 @@ class Categories(private val context: Context, private val prefs: Prefs) {
     // A square bitmap of the icon; svg is drawn by AndroidSVG, the rest decoded by Android. Runs off the main thread.
     fun bitmap(file: File): Bitmap? = cache[file.path] ?: decode(file)?.also { cache[file.path] = it }
 
-    private fun decode(file: File): Bitmap? = runCatching {
+    private fun decode(file: File): Bitmap? = decodedOrNull {
         if (file.extension == "svg") {
             val svg = file.inputStream().use { SVG.getFromInputStream(it) }
             if (svg.documentViewBox == null && svg.documentWidth > 0 && svg.documentHeight > 0) {
@@ -148,5 +157,5 @@ class Categories(private val context: Context, private val prefs: Prefs) {
             while (bounds.outWidth / (sample * 2) >= ICON_PX && bounds.outHeight / (sample * 2) >= ICON_PX) sample *= 2
             BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })
         }
-    }.getOrNull()
+    }
 }

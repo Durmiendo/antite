@@ -1,7 +1,6 @@
-"""Tab categories: one made in settings shows in the switcher strip between "Все" and "Инкогнито", a new tab from the
-switcher lands in the open category, a card dragged onto a chip changes its category, a swipe moves to the next category, the per-category count follows, a pin tied
-to the category opens its page there, deleting the category leaves its tabs in "Все", and unlock to enter hides
-incognito tabs.
+"""Tab categories: new tabs follow the open page, dragging changes categories, swipes change pages, and counts follow.
+"Несортированные" holds uncategorized tabs and "Все" is optional. Deleting a category keeps its tabs, and locking
+incognito hides its tabs.
 
 Usage: python3 -I tools/e2e/tab_categories.py --serial SERIAL
 
@@ -18,6 +17,8 @@ from device import Device  # noqa: E402
 from nav import chip_count, long_press, open_switcher, open_tabs_settings, set_each_count, to_browser  # noqa: E402
 
 NAME = "Work"
+UNSORTED = "Несортированные"
+SHOW_ALL = "Показывать вкладку «Все»"
 
 
 def back(d, times):
@@ -98,8 +99,10 @@ def main():
 
     print("2. the strip shows it; a new tab from the switcher lands in it")
     open_switcher(d)
-    for chip in ("Все", NAME, "Инкогнито"):
+    for chip in (UNSORTED, NAME, "Инкогнито"):
         d.wait(chip, exact=True)
+    if d.find("Все", exact=True) is not None:
+        d.fail("the All page is visible by default")
     d.tap(NAME, exact=True)
     time.sleep(1)
     d.wait("Здесь пока нет вкладок", exact=True)
@@ -117,17 +120,20 @@ def main():
     if chip_count(d, NAME) != 1:
         d.fail(f"category count after a new tab: {chip_count(d, NAME)}")
 
-    print("2a. a card dragged onto the category's chip moves there, and onto \"Все\" - out of it")
-    d.tap("Все", exact=True)
+    print("2a. dragging a card into a category and back into Unsorted updates both counts")
+    d.tap(UNSORTED, exact=True)
     time.sleep(1)
+    unsorted = chip_count(d, UNSORTED)
+    if unsorted is None or unsorted < 1:
+        d.fail("the Unsorted page has no tabs to move")
     drag_card_to_chip(d, NAME)
-    if chip_count(d, NAME) != 2:
-        d.fail(f"category count after dragging a card onto its chip: {chip_count(d, NAME)}")
+    if (chip_count(d, NAME), chip_count(d, UNSORTED)) != (2, unsorted - 1):
+        d.fail("counts after dragging a card into the category")
     d.tap(NAME, exact=True)
     time.sleep(1)
-    drag_card_to_chip(d, "Все")
-    if chip_count(d, NAME) != 1:
-        d.fail(f"category count after dragging a card onto \"Все\": {chip_count(d, NAME)}")
+    drag_card_to_chip(d, UNSORTED)
+    if (chip_count(d, NAME), chip_count(d, UNSORTED)) != (1, unsorted):
+        d.fail("counts after dragging a card back into Unsorted")
 
     print("3. a swipe goes to the next category (incognito, empty)")
     d.shell("input swipe 900 1500 150 1500 250")
@@ -140,6 +146,35 @@ def main():
     d.shell("input keyevent BACK")
     time.sleep(1)
 
+    print("3a. All appears when enabled and includes the categorized tab")
+    open_tabs_settings(d)
+    d.scroll_to(SHOW_ALL)
+    d.tap(SHOW_ALL, exact=True)
+    to_browser(d)
+    open_switcher(d)
+    check_all_and_disable(d, unsorted)
+    check_category_actions(d)
+    print("OK")
+
+
+def check_all_and_disable(d, unsorted):
+    d.tap("Все", exact=True)
+    all_count = chip_count(d, "Все")
+    if all_count != unsorted + 1:
+        d.fail(f"All has {all_count} tabs, expected {unsorted} uncategorized and 1 categorized")
+    to_browser(d)
+    open_tabs_settings(d)
+    d.scroll_to(SHOW_ALL)
+    d.tap(SHOW_ALL, exact=True)
+    to_browser(d)
+    open_switcher(d)
+    d.wait(UNSORTED, exact=True)
+    if d.find("Все", exact=True) is not None:
+        d.fail("the All page is still visible after disabling it")
+    to_browser(d)
+
+
+def check_category_actions(d):
     print("4. a pin tied to the category opens there")
     # Frequent sites come from the history of the tab's category: the new one has none until a page is opened in it.
     d.tap("Меню", exact=True)
@@ -158,9 +193,14 @@ def main():
     d.tap("Закрепить", exact=True)
     time.sleep(1.5)
     long_press(d, "example.com")
-    d.tap("Категория: Все", exact=True)
+    d.tap("Категория: Несортированные", exact=True)
     d.tap(NAME, exact=True)
     time.sleep(1.5)
+    frequent = d.wait("Часто посещаемые", exact=True)
+    if any(n.get("text") == "example.com" and d.bounds(n)[1] < d.bounds(frequent)[1] for n in d.nodes()):
+        d.fail("a categorized pin is visible on the uncategorized page")
+    d.shell("input swipe 900 700 150 700 250")
+    d.wait(NAME, exact=True)
     d.tap("example.com", exact=True)
     time.sleep(3)
     open_switcher(d)
@@ -169,10 +209,12 @@ def main():
     d.shell("input keyevent BACK")
     time.sleep(1)
 
-    print("5. deleting the category keeps its tabs in All")
+    print("5. deleting the category keeps its tabs in Unsorted")
     d.tap("Меню", exact=True)
     d.tap("Новая вкладка", exact=True)
     time.sleep(2)
+    d.shell("input swipe 900 700 150 700 250")
+    d.wait(NAME, exact=True)
     long_press(d, "example.com")
     d.tap("Открепить", exact=True)
     time.sleep(1)
@@ -182,7 +224,7 @@ def main():
     open_switcher(d)
     if d.find(NAME, exact=True) is not None:
         d.fail("the deleted category is still in the strip")
-    d.wait("Все", exact=True)
+    d.wait(UNSORTED, exact=True)
     d.shell("input keyevent BACK")
     time.sleep(1)
 
@@ -198,7 +240,6 @@ def main():
     d.tap("Инкогнито", exact=True)
     d.wait("Здесь пока нет вкладок", exact=True)
     d.shell("input keyevent BACK")
-    print("OK")
 
 
 if __name__ == "__main__":

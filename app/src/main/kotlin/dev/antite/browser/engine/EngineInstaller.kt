@@ -71,7 +71,7 @@ class EngineInstaller(private val enginesDir: File, private val fetcher: Fetcher
                 if (name.startsWith("jni/$abi/") && name.endsWith(".so")) {
                     val so = File(lib, name.substringAfterLast('/'))
                     so.outputStream().use { z.getInputStream(e).copyTo(it) }
-                    val header = so.inputStream().use { it.readNBytes(20) }
+                    val header = so.inputStream().use { it.readPrefix(20) }
                     if (!Abi.elfMatches(header, abi)) throw IOException("${so.name} is not a library for $abi")
                     libs++
                 } else if (name == "assets/omni.ja") {
@@ -124,6 +124,17 @@ class EngineInstaller(private val enginesDir: File, private val fetcher: Fetcher
         zip.write(bytes)
         zip.closeEntry()
     }
+}
+
+internal fun InputStream.readPrefix(length: Int): ByteArray {
+    val bytes = ByteArray(length)
+    var offset = 0
+    while (offset < length) {
+        val read = read(bytes, offset, length - offset)
+        if (read < 0) return bytes.copyOf(offset)
+        offset += read
+    }
+    return bytes
 }
 
 fun downloadVerified(fetcher: Fetcher, a: Artifact, to: File, progress: (Long) -> Unit): File {

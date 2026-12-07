@@ -48,8 +48,33 @@ vault-way-download-here = Скачивание сюда
 upload-from = Откуда взять файл
 upload-from-device = Файлы устройства
 upload-vault-nothing = В хранилище нет подходящих файлов
+upload-open-from = Открыть из
+upload-recent = Недавние
+upload-images = Изображения
+upload-downloads = Загрузки
+upload-show-list = Показать списком
+upload-show-grid = Показать сеткой
 vault-previous = Предыдущий
 vault-next = Следующий
 vault-back10 = Назад на 10 секунд
 vault-forward10 = Вперёд на 10 секунд
 vault-lock-after = Через { $minutes } мин неактивности
+vault-selected = Выбрано: { $count }
+vault-select-all = Выделить всё
+vault-share = Поделиться
+vault-rename = Переименовать
+vault-file-name = Название файла
+vault-info = Сведения
+vault-info-text = Тип: { $type }
+    Размер: { $size }
+    Добавлен: { $date }
+    Папка: { $folder }
+vault-more = Ещё
+vault-sort = Сортировка
+vault-sort-date = Сначала новые
+vault-sort-name = По названию
+vault-sort-size = Сначала большие
+vault-moved = Перемещено: { $count }
+vault-restored-count = Возвращено в загрузки: { $count }
+vault-delete-count-confirm = Удалить из хранилища навсегда: { $count }?
+vault-add = Добавить

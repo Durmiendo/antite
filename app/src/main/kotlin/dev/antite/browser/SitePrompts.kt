@@ -1,7 +1,6 @@
 package dev.antite.browser
 
 import android.content.pm.PackageManager
-import androidx.lifecycle.lifecycleScope
 import dev.antite.browser.data.SitePerms
 import dev.antite.browser.data.Tab
 import dev.antite.browser.l10n.T
@@ -11,11 +10,10 @@ import dev.antite.engine.Engine
 import dev.antite.engine.MediaPermissionRequest
 import dev.antite.engine.Prompt
 import dev.antite.engine.SitePermission
-import kotlinx.coroutines.launch
 
-internal fun Browser.askSite(icon: Int, host: String, what: String, answer: (Int) -> Unit) {
+private fun Browser.askSite(t: Tab, icon: Int, host: String, what: String, answer: (Int) -> Unit) {
     var result = -1
-    show(UiDialog.Message(
+    showForCategory(t.category, UiDialog.Message(
         title = T.siteAsks(host = host, what = what),
         icon = icon,
         stacked = true,
@@ -38,7 +36,8 @@ internal fun Browser.permIcon(c: SitePerms.Cat): Int = when (c) {
     else -> R.drawable.ic_public
 }
 
-internal fun Browser.onContentPermission(t: Tab, r: ContentPermissionRequest) {
+internal fun Browser.onContentPermission(t: Tab, r: ContentPermissionRequest, valid: () -> Boolean) {
+    if (!valid()) return r.deny()
     val c = SitePerms.forEngine(r.permission) ?: return r.deny()
     val h = Urls.siteHost(r.origin)
     if (c == SitePerms.AUTOPLAY) {
@@ -53,7 +52,8 @@ internal fun Browser.onContentPermission(t: Tab, r: ContentPermissionRequest) {
         if (mode == SitePerms.ALLOW) r.allow() else r.deny()
         return
     }
-    askSite(permIcon(c), h, c.request ?: T.sitePermissionGeneric) { answer ->
+    askSite(t, permIcon(c), h, c.request ?: T.sitePermissionGeneric) { answer ->
+        if (!valid()) return@askSite r.deny()
         if ((answer == SitePerms.ALLOW || answer == SitePerms.BLOCK) && !t.incognito) {
             perms.setException(c, h, answer)
         } else {
@@ -65,7 +65,8 @@ internal fun Browser.onContentPermission(t: Tab, r: ContentPermissionRequest) {
     }
 }
 
-internal fun Browser.onMediaPermission(t: Tab, r: MediaPermissionRequest) {
+internal fun Browser.onMediaPermission(t: Tab, r: MediaPermissionRequest, valid: () -> Boolean) {
+    if (!valid()) return r.reject()
     val h = Urls.siteHost(r.origin)
     val cam = r.camera && perms.decide(SitePerms.CAMERA, h) != SitePerms.BLOCK
     val mic = r.microphone && perms.decide(SitePerms.MIC, h) != SitePerms.BLOCK
@@ -78,7 +79,8 @@ internal fun Browser.onMediaPermission(t: Tab, r: MediaPermissionRequest) {
         askCam -> T.permCameraRequest
         else -> T.permMicRequest
     }
-    askSite(if (askCam) R.drawable.ic_videocam else R.drawable.ic_mic, h, what) { answer ->
+    askSite(t, if (askCam) R.drawable.ic_videocam else R.drawable.ic_mic, h, what) { answer ->
+        if (!valid()) return@askSite r.reject()
         if ((answer == SitePerms.ALLOW || answer == SitePerms.BLOCK) && !t.incognito) {
             if (askCam) perms.setException(SitePerms.CAMERA, h, answer)
             if (askMic) perms.setException(SitePerms.MIC, h, answer)
@@ -88,13 +90,14 @@ internal fun Browser.onMediaPermission(t: Tab, r: MediaPermissionRequest) {
     }
 }
 
-internal fun Browser.askAndroidPermission(r: AndroidPermissionRequest) {
+internal fun Browser.askAndroidPermission(r: AndroidPermissionRequest, valid: () -> Boolean) {
+    if (!valid()) return r.denied()
     val need = r.permissions.filter { activity.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
     if (need.isEmpty()) return r.granted()
-    activity.requestPermissions(need) { ok -> if (ok) r.granted() else r.denied() }
+    activity.requestPermissions(need) { ok -> if (ok && valid()) r.granted() else r.denied() }
 }
 
-internal fun Browser.onPrompt(t: Tab, p: Prompt) {
+internal fun Browser.onPrompt(t: Tab, p: Prompt, valid: () -> Boolean) {
     when (p) {
         is Prompt.Popup -> {
             val ok = perms.decide(SitePerms.POPUPS, Urls.siteHost(t.url)) == SitePerms.ALLOW
@@ -103,11 +106,11 @@ internal fun Browser.onPrompt(t: Tab, p: Prompt) {
                 toast(T.popupBlocked)
             }
         }
-        is Prompt.File -> if (!prefs.bool("vaultInMenu", true)) pickDeviceFiles(p) else {
+        is Prompt.File -> if (!valid()) p.dismiss() else if (!prefs.bool("vaultInMenu", true)) pickDeviceFiles(p, valid) else {
             var chosen = false
-            show(UiDialog.Items(T.uploadFrom, listOf(
-                DialogButton(T.uploadFromDevice) { chosen = true; pickDeviceFiles(p) },
-                DialogButton(T.vaultTitle) { chosen = true; vaultAccess.unlock { pickVaultFiles(p) } },
+            showForCategory(t.category, UiDialog.Items(T.uploadFrom, listOf(
+                DialogButton(T.uploadFromDevice) { chosen = true; pickDeviceFiles(p, valid) },
+                DialogButton(T.vaultTitle) { chosen = true; vaultAccess.unlock(cancelled = p::dismiss) { pickVaultFiles(t, p, valid) } },
             ), onDismiss = { if (!chosen) p.dismiss() }))
         }
         is Prompt.SaveLogin -> AutofillPrompts.saveLogin(this, p)
@@ -116,19 +119,25 @@ internal fun Browser.onPrompt(t: Tab, p: Prompt) {
             dismissLoginOffer()
             loginOffer = p
         }
-        is Prompt.SelectCard -> unlockSecrets(T.cardFillAuth, { show(UiDialog.Engine(p)) }, { p.dismiss() })
-        is Prompt.SaveCard -> if (prefs.bool("cardsEnabled", true)) show(UiDialog.Engine(p)) else p.dismiss()
-        is Prompt.SaveAddress -> if (prefs.bool("addressesEnabled", true)) show(UiDialog.Engine(p)) else p.dismiss()
-        else -> show(UiDialog.Engine(p))
+        is Prompt.SelectCard -> if (valid()) unlockSecrets(T.cardFillAuth, {
+            if (valid()) showForCategory(t.category, UiDialog.Engine(p)) else p.dismiss()
+        }, { p.dismiss() }) else p.dismiss()
+        is Prompt.SaveCard -> if (valid() && prefs.bool("cardsEnabled", true)) showForCategory(t.category, UiDialog.Engine(p)) else p.dismiss()
+        is Prompt.SaveAddress -> if (valid() && prefs.bool("addressesEnabled", true)) showForCategory(t.category, UiDialog.Engine(p)) else p.dismiss()
+        else -> showForCategory(t.category, UiDialog.Engine(p))
     }
 }
 
-private fun Browser.pickDeviceFiles(p: Prompt.File) = activity.pickFiles(p.mimeTypes, p.multiple) { uris ->
-    if (uris.isNullOrEmpty()) p.dismiss() else p.confirm(uris)
+private fun Browser.pickDeviceFiles(p: Prompt.File, valid: () -> Boolean, source: UploadSource? = null) {
+    if (!valid()) return p.dismiss()
+    activity.pickFiles(p.mimeTypes, p.multiple, source) { uris ->
+        if (uris.isNullOrEmpty() || !valid()) p.dismiss() else p.confirm(uris)
+    }
 }
 
 // Files of the secure storage that fit the page's accept list; several when the field takes several.
-private fun Browser.pickVaultFiles(p: Prompt.File) {
+private fun Browser.pickVaultFiles(t: Tab, p: Prompt.File, valid: () -> Boolean) {
+    if (!valid()) return p.dismiss()
     val fits = mediaVault.items.filter { item -> p.mimeTypes.isEmpty() || p.mimeTypes.any { accepts(it, item) } }
         .sortedByDescending { it.time }
     if (fits.isEmpty()) {
@@ -136,24 +145,36 @@ private fun Browser.pickVaultFiles(p: Prompt.File) {
         return p.dismiss()
     }
     var chosen = false
-    fun send(items: List<dev.antite.browser.data.MediaVault.Item>) {
+    showForCategory(t.category, UiDialog.VaultFiles(fits, mediaVault.folders, p.multiple, onSource = { source ->
         chosen = true
-        if (items.isEmpty()) return p.dismiss()
-        activity.lifecycleScope.launch { p.confirm(Uploads.fromVault(activity, mediaVault, items)) }
-    }
-    if (p.multiple) show(UiDialog.Checks(T.vaultTitle, fits.map { it.name }, fits.map { false }, T.actionConfirm,
-        { checked -> send(fits.filterIndexed { i, _ -> checked[i] }) }, { if (!chosen) p.dismiss() }))
-    else show(UiDialog.Items(T.vaultTitle, fits.map { item -> DialogButton(item.name) { send(listOf(item)) } },
-        { if (!chosen) p.dismiss() }))
+        pickDeviceFiles(p, valid, source)
+    }, onPick = { items ->
+        chosen = true
+        if (!vaultAccess.open || !valid()) p.dismiss() else {
+            val category = t.category
+            vaultAccess.upload(category) {
+                var confirmed = false
+                try {
+                    val uris = Uploads.fromVault(activity, mediaVault, items, category)
+                    if (uris.isNotEmpty() && vaultAccess.open && valid()) {
+                        confirmed = true
+                        p.confirm(uris)
+                    }
+                } finally {
+                    if (!confirmed) p.dismiss()
+                }
+            }
+        }
+    }, onDismiss = { if (!chosen) p.dismiss() }))
 }
 
 // An accept entry: a MIME type, a wildcard like image/*, or an extension like .pdf.
 private fun accepts(accept: String, item: dev.antite.browser.data.MediaVault.Item): Boolean {
     val a = accept.trim().lowercase()
     return when {
-        a.startsWith(".") -> item.name.lowercase().endsWith(a)
-        a.endsWith("/*") -> item.mime.startsWith(a.dropLast(1))
         a == "*/*" || a.isEmpty() -> true
+        a.startsWith(".") -> item.name.lowercase().endsWith(a)
+        a.endsWith("/*") -> item.mime.startsWith(a.dropLast(1), ignoreCase = true)
         else -> item.mime.equals(a, true)
     }
 }

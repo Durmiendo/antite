@@ -1,11 +1,16 @@
 package dev.antite.browser.data
 
+import dev.antite.browser.TabTiming
+
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import dev.antite.keys.CategoryKeys
 import dev.antite.keys.Cipher256
+import dev.antite.keys.CoreKey
 import dev.antite.keys.Disk
 import dev.antite.keys.KeyCore
+import dev.antite.keys.HistoryKeys
 import dev.antite.keys.KeyRing
 import dev.antite.keys.RealDisk
 import java.io.File
@@ -23,6 +28,8 @@ object Secure {
     private const val STORE = "AndroidKeyStore"
     const val PREF_CIPHER = "secureCipher"
     const val PREF_WIPE = "secureWipeZeros"
+    // How long after the device unlock a locked category's device key may be used.
+    const val AUTH_SECONDS = 30
 
     @Volatile
     private var ring: KeyRing? = null
@@ -39,14 +46,22 @@ object Secure {
     }
 
     fun ring(context: Context): KeyRing = ring ?: synchronized(this) {
-        ring ?: KeyRing(disk(context), File(context.applicationContext.filesDir, "keys"), Keystore, Argon2).also {
+        val app = context.applicationContext
+        ring ?: KeyRing(disk(app), File(app.filesDir, "keys"), Keystore, Argon2, cipher = { cipher(app) }).also {
             if (!it.exists) it.create()
             ring = it
         }
     }
 
+    fun historyKeys(context: Context) = HistoryKeys(disk(context), File(context.filesDir, HistoryKeys.DIRECTORY), Keystore)
+
+    // XChaCha20 by default (decision 0013); AES stays a choice.
     fun cipher(context: Context): Cipher256 =
-        runCatching { Cipher256.of(Prefs(context).int(PREF_CIPHER, Cipher256.AES.id)) }.getOrDefault(Cipher256.AES)
+        try {
+            Cipher256.of(Prefs(context).int(PREF_CIPHER, Cipher256.XCHACHA.id))
+        } catch (e: IOException) {
+            Cipher256.XCHACHA
+        }
 
     fun wipeZeros(context: Context) = Prefs(context).bool(PREF_WIPE, false)
 
@@ -58,7 +73,9 @@ object Secure {
         if (prefs.bool("legacyMoved:vault", false) && prefs.bool("legacyMoved:secrets", false)) Crypto.forget()
     }
 
-    object Keystore : KeyRing.DeviceKeys {
+    // auth: the key is let out only for a short time after the device unlock (a locked category, decision 0011); it
+    // is lost for good when the screen lock is taken off.
+    open class KeystoreKeys(private val auth: Boolean) : KeyRing.DeviceKeys {
         private fun store() = KeyStore.getInstance(STORE).apply { load(null) }
 
         private fun key(alias: String, create: Boolean): SecretKey {
@@ -70,6 +87,10 @@ object Secure {
                         .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                         .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                         .setKeySize(256)
+                        .apply {
+                            if (auth) setUserAuthenticationRequired(true).setInvalidatedByBiometricEnrollment(false)
+                                .setUserAuthenticationParameters(AUTH_SECONDS, KeyProperties.AUTH_DEVICE_CREDENTIAL or KeyProperties.AUTH_BIOMETRIC_STRONG)
+                        }
                         .build(),
                 )
                 generateKey()
@@ -88,17 +109,34 @@ object Secure {
             val iv = ByteArray(input.get().toInt()).also { input.get(it) }
             val body = ByteArray(input.remaining()).also { input.get(it) }
             val c = Cipher.getInstance("AES/GCM/NoPadding")
-            c.init(Cipher.DECRYPT_MODE, key(alias, false), GCMParameterSpec(128, iv))
-            return c.doFinal(body)
+            return TabTiming.stage("keystore") {
+                c.init(Cipher.DECRYPT_MODE, key(alias, false), GCMParameterSpec(128, iv))
+                c.doFinal(body)
+            }
         }
 
         override fun destroy(alias: String) = store().deleteEntry(alias)
     }
 
-    // The password goes in through a direct buffer that is zeroed here; the library keeps no copy of it.
+    object Keystore : KeystoreKeys(false)
+
+    object AuthKeystore : KeystoreKeys(true)
+
+    // The one tab shown before the key ring's password, when the user chose so: under a device key without a password.
+    object LastTab : TabStore.Device {
+        private const val ALIAS = "antite-last-tab"
+
+        override fun seal(plain: ByteArray) = Keystore.wrap(ALIAS, plain)
+
+        override fun open(box: ByteArray) = Keystore.unwrap(ALIAS, box)
+    }
+
+    // The ring of a locked category: its one data key under the device unlock, a password of its own, or both.
+    fun categoryRing(context: Context, name: String, dir: File) = KeyRing(disk(context), dir, AuthKeystore, Argon2,
+        prefix = "antite-category-$name", cipher = { cipher(context) }, domains = listOf(CategoryKeys.DATA), first = listOf(CategoryKeys.DATA))
+
+    // The derived key goes straight into the key core; the password is copied into guarded memory there and wiped.
     object Argon2 : KeyRing.Kdf {
-        override fun derive(password: ByteArray, salt: ByteArray, params: KeyRing.KdfParams): ByteArray =
-            KeyCore.argon2id(password, salt, params.iterations, params.memoryKib, params.parallelism, Cipher256.KEY)
-                ?: throw IOException("Argon2id refused its parameters")
+        override fun derive(password: ByteArray, salt: ByteArray, params: KeyRing.KdfParams): CoreKey = CoreKey.derive(password, salt, params)
     }
 }

@@ -27,10 +27,15 @@ import dev.antite.browser.DialogButton
 import dev.antite.browser.FormField
 import dev.antite.browser.UiDialog
 import dev.antite.browser.data.Categories
-import dev.antite.browser.Auth
+import dev.antite.browser.data.CategoryCloseMode
+import dev.antite.browser.data.DownloadSubfolder
 import dev.antite.browser.data.TabCategory
 import dev.antite.browser.data.TabContainer
+import dev.antite.browser.data.TabsPage
 import dev.antite.browser.l10n.T
+import dev.antite.browser.lockChoices
+import dev.antite.browser.closeCategory
+import dev.antite.browser.unlockCategory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -186,6 +191,23 @@ internal fun CategoryPage(b: Browser, nav: Nav, c: TabCategory) {
                 b.categories.save()
             }
         }
+        item(key = "downloadSubfolder") {
+            val path = c.downloadSubfolder?.toString().orEmpty()
+            SettingRow(T.categoryDownloadSubfolder, path.ifEmpty { T.categoryDownloadSubfolderDefault }, onClick = {
+                b.show(UiDialog.Form(T.categoryDownloadSubfolder, T.categoryDownloadSubfolderSummary,
+                    listOf(FormField(T.categoryDownloadSubfolder, path)), onConfirm = { values ->
+                        val input = values.single().trim()
+                        val folder = DownloadSubfolder.parse(input)
+                        if (input.isNotEmpty() && folder == null) {
+                            b.toast(T.categoryDownloadSubfolderInvalid)
+                            return@Form false
+                        }
+                        c.downloadSubfolder = folder
+                        b.categories.save()
+                        true
+                    }))
+            })
+        }
         if (b.containers.list.isNotEmpty() || c.container != null) item(key = "container") {
             SettingRow(T.categoryContainer, b.containers.byId(c.container)?.name ?: T.containerNone, onClick = {
                 b.pickContainer(T.categoryContainer) {
@@ -194,15 +216,24 @@ internal fun CategoryPage(b: Browser, nav: Nav, c: TabCategory) {
                 }
             })
         }
-        item(key = "lock") {
-            // Both ways need the unlock: turning it on proves the device has a screen lock, turning it off opens the tabs.
-            SwitchRow(T.incognitoLock, T.categoryLockSummary, c.locked) { on ->
-                Auth.require(b.activity, T.categoryLockChangeReason(name = c.name), {
-                    c.locked = on
-                    if (on && c.id !in b.unlockedCategories) b.unlockedCategories += c.id
-                    b.categories.save()
-                }, {})
+        // What locks the category's key, each choice with what it means (decision 0011).
+        section(T.categoryLock)
+        b.lockChoices(c).forEachIndexed { i, choice ->
+            item(key = "lock:$i") {
+                SettingRow(if (choice.selected) "✓ ${choice.title}" else choice.title, choice.summary, onClick = choice.choose)
             }
+        }
+        if (c.locked) item(key = "closeMode") {
+            fun title(mode: CategoryCloseMode) = when (mode) {
+                CategoryCloseMode.STRICT -> T.categoryCloseStrict
+                CategoryCloseMode.QUIET -> T.categoryCloseQuiet
+                CategoryCloseMode.EXPLICIT -> T.categoryCloseExplicit
+            }
+            SettingRow(T.categoryCloseMode, title(c.closeMode), onClick = {
+                b.show(UiDialog.Items(T.categoryCloseMode, CategoryCloseMode.entries.map { mode ->
+                    DialogButton(title(mode)) { c.closeMode = mode; b.categories.save() }
+                }))
+            })
         }
         section(T.categoryPlace)
         item(key = "left") { SettingRow(T.ntpMoveLeft, onClick = { b.categories.move(c, -1) }) }
@@ -229,14 +260,17 @@ internal fun deleteCategory(b: Browser, c: TabCategory, deleted: () -> Unit = {}
         },
     )))
     // Deleting moves the tabs to "All", so a locked category asks first.
-    if (c.locked) Auth.require(b.activity, T.categoryLockChangeReason(name = c.name), ::ask, {}) else ask()
+    if (c.locked) b.unlockCategory(c, then = ::ask) else ask()
 }
 
 // Long press on a category chip in the switcher.
-internal fun categoryMenu(b: Browser, c: TabCategory) = b.show(UiDialog.Items(c.name, listOf(
-    DialogButton(T.settingsTitle) { b.showSettings(category = c.id) },
-    DialogButton(T.actionRename) { renameCategory(b, c) },
-    DialogButton(T.ntpMoveLeft) { b.categories.move(c, -1) },
-    DialogButton(T.ntpMoveRight) { b.categories.move(c, 1) },
-    DialogButton(T.categoryDelete) { deleteCategory(b, c) },
-)))
+internal fun categoryMenu(b: Browser, c: TabCategory) = b.show(UiDialog.Items(c.name, buildList {
+    add(DialogButton(T.settingsTitle) { b.showSettings(category = TabsPage.Of(c.id)) })
+    add(DialogButton(T.actionRename) { renameCategory(b, c) })
+    if (!b.categoryLocked(c.id)) add(DialogButton(T.categoryLockNow) {
+        if (c.locked) b.closeCategory(c) else b.showSettings(category = TabsPage.Of(c.id))
+    })
+    add(DialogButton(T.ntpMoveLeft) { b.categories.move(c, -1) })
+    add(DialogButton(T.ntpMoveRight) { b.categories.move(c, 1) })
+    add(DialogButton(T.categoryDelete) { deleteCategory(b, c) })
+}))

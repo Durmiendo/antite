@@ -24,7 +24,7 @@ class DataSwap(private val disk: Disk, private val root: File) {
         // The engine and whom it trusts for updates (sources, keys) stay this device's: a backup must not bring in
         // another update source, or a backup file from someone else would install their engine.
         // The key files are wrapped by this device's Keystore and are of no use elsewhere.
-        val DEVICE_ONLY = listOf("files/engines", "shared_prefs/engines.xml", "files/keys")
+        val DEVICE_ONLY = listOf("files/engines", "shared_prefs/engines.xml", "shared_prefs/engines.xml.bak", "files/keys")
     }
 
     val stage = File(root, IN_DIR)

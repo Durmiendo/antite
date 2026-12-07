@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.webkit.URLUtil
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.lifecycle.lifecycleScope
@@ -12,16 +13,37 @@ import dev.antite.browser.Browser
 import dev.antite.browser.DialogButton
 import dev.antite.browser.UiDialog
 import dev.antite.browser.Urls
+import dev.antite.browser.data.CategoryCloseMode
+import dev.antite.browser.data.CategoryId
+import dev.antite.browser.data.DownloadSubfolder
 import dev.antite.browser.data.Entry
 import dev.antite.browser.data.Tab
+import dev.antite.browser.data.TabCategory
 import dev.antite.browser.l10n.T
+import dev.antite.browser.lang.catching
+import dev.antite.browser.showForCategory
 import dev.antite.engine.DownloadRequest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.InputStream
 
 class Downloads(private val b: Browser) {
     val revision = mutableIntStateOf(0)
     private var askedNotifications = false
+    private val pending = mutableSetOf<Transfer>()
+
+    private class Transfer(val category: CategoryId?, val version: Int, val folder: DownloadSubfolder?, val body: InputStream)
+
+    private fun abandon(t: Transfer) {
+        if (pending.remove(t)) closeBody(t.body)
+    }
+
+    internal fun closeBody(body: InputStream) {
+        b.activity.lifecycleScope.launch(Dispatchers.IO) { catching { body.close() } }
+    }
+
+    private fun handOff(t: Transfer): Boolean = b.locks.categoryAccess(t.category, t.version) && pending.remove(t)
 
     init {
         DownloadService.onFinished = { revision.intValue++ }
@@ -33,30 +55,66 @@ class Downloads(private val b: Browser) {
 
     // A file from incognito stays in the list, as in Chrome, but without the site it came from.
     fun start(r: DownloadRequest, t: Tab) {
-        val name = URLUtil.guessFileName(r.url, r.contentDisposition, r.contentType)
         val mime = r.contentType?.substringBefore(';')?.trim()?.ifEmpty { null } ?: "application/octet-stream"
-        val source = if (t.incognito) "" else Urls.host(r.url)
-        whereTo(t, name) { vault ->
-            when (vault) {
-                null -> runCatching { r.body.close() }
-                true -> toVault(r.body, name, mime, r.contentLength, source)
-                false -> toDownloads(r.body, name, mime, r.contentLength, source)
+        val uri = r.url.takeIf { it.startsWith("https://", true) || it.startsWith("http://", true) }
+        val name = downloadName(URLUtil.guessFileName(uri?.substringBefore('?')?.substringBefore('#')?.takeLast(4096) ?: "download",
+            r.contentDisposition?.take(4096), mime))
+        val source = if (t.incognito) "" else Urls.host(uri ?: t.url)
+        receive(t, r.body, name, mime, r.contentLength, source)
+    }
+
+    fun savePdf(t: Tab) {
+        val category = t.category
+        val version = b.locks.categoryVersion(category)
+        if (!b.locks.categoryAccess(category, version)) return
+        val session = b.ensureSession(t)
+        val source = if (t.incognito) "" else Urls.host(t.url)
+        val base = (t.title.ifEmpty { Urls.host(t.url) }).replace(Regex("[\\\\/:*?\"<>|]"), "_").take(80)
+        session.saveAsPdf { input ->
+            if (t.engineTab !== session || t.category != category || !b.locks.categoryAccess(category, version)) {
+                input?.let(::closeBody)
+                return@saveAsPdf
+            }
+            if (input == null) return@saveAsPdf b.toast(T.downloadPdfFailed)
+            receive(t, input, downloadName("$base.pdf"), "application/pdf", -1, source)
+        }
+    }
+
+    private fun receive(tab: Tab, body: InputStream, name: String, mime: String, total: Long, source: String) {
+        val category = tab.category
+        val t = Transfer(category, b.locks.categoryVersion(category), b.categories.byId(category)?.downloadSubfolder, body)
+        pending.add(t)
+        if (b.categoryLocked(category)) return abandon(t)
+        whereTo(tab, name) { vault ->
+            when {
+                t !in pending -> Unit
+                vault == null -> abandon(t)
+                vault -> toVault(t, name, mime, total, source)
+                else -> toDownloads(t, name, mime, total, source)
             }
         }
     }
 
-    fun savePdf(t: Tab) {
-        val base = (t.title.ifEmpty { Urls.host(t.url) }).replace(Regex("[\\\\/:*?\"<>|]"), "_").take(80)
-        b.ensureSession(t).saveAsPdf { input ->
-            if (input == null) return@saveAsPdf b.toast(T.downloadPdfFailed)
-            val source = if (t.incognito) "" else Urls.host(t.url)
-            whereTo(t, "$base.pdf") { vault ->
-                when (vault) {
-                    null -> runCatching { input.close() }
-                    true -> toVault(input, "$base.pdf", "application/pdf", -1, source)
-                    false -> save(input, "$base.pdf", "application/pdf", null, -1, source)
+    fun closeCategory(category: TabCategory) {
+        pending.filter { it.category == category.id }.forEach(::abandon)
+        val ids = DownloadService.conceal(b.activity, category.id)
+        if (ids.isEmpty()) return
+        if (category.closeMode == CategoryCloseMode.STRICT) return ids.forEach(DownloadService::cancel)
+        DownloadService.finishWithin(ids, 60_000)
+        if (category.closeMode != CategoryCloseMode.EXPLICIT) return
+        val status = UiDialog.Message(T.categoryCloseMode, T.categoryCloseWorking(count = ids.size), buttons = listOf(
+            DialogButton(T.categoryCloseInterrupt) { ids.forEach(DownloadService::cancel) },
+        ))
+        b.show(status)
+        b.activity.lifecycleScope.launch {
+            repeat(60) {
+                if (ids.none(DownloadService::isActive)) {
+                    b.dialogs.remove(status)
+                    return@launch
                 }
+                delay(1000)
             }
+            b.dialogs.remove(status)
         }
     }
 
@@ -78,7 +136,7 @@ class Downloads(private val b: Browser) {
                     answered = true
                     done(v)
                 }
-                b.show(UiDialog.Items(T.dlTargetQuestion(name = name), listOf(
+                b.showForCategory(t.category, UiDialog.Items(T.dlTargetQuestion(name = name), listOf(
                     DialogButton(T.dlToDownloads) { answer(false) },
                     DialogButton(T.dlToVault) { answer(true) },
                 ), onDismiss = { answer(null) }))
@@ -87,20 +145,30 @@ class Downloads(private val b: Browser) {
         }
     }
 
-    private fun toDownloads(body: InputStream, name: String, mime: String, total: Long, source: String) {
-        if (!b.prefs.bool("dlAsk", false)) return save(body, name, mime, null, total, source)
+    private fun toDownloads(t: Transfer, name: String, mime: String, total: Long, source: String) {
+        if (!b.prefs.bool("dlAsk", false)) return save(t, name, mime, null, total, source)
         b.activity.createDocument(name, mime) { uri ->
-            if (uri == null) runCatching { body.close() } else save(body, name, mime, uri, total, source)
+            if (uri == null) abandon(t) else save(t, name, mime, uri, total, source)
         }
     }
 
     // Straight into the secure storage: no row in downloads, and the notification does not name the file.
-    private fun toVault(body: InputStream, name: String, mime: String, total: Long, source: String) {
+    private fun toVault(t: Transfer, name: String, mime: String, total: Long, source: String) = b.activity.lifecycleScope.launch {
         val vault = b.mediaVault
-        val item = vault.reserve(name, mime, source)
+        val item = catching { vault.reserveDownload(name, mime, source, t.folder) }.getOrNull()
+        if (item == null) {
+            if (t in pending) b.toast(T.downloadFailed)
+            abandon(t)
+            return@launch
+        }
+        if (!handOff(t)) {
+            vault.discard(item)
+            abandon(t)
+            return@launch
+        }
         var done = 0L
-        val task = DownloadService.job(T.dlVaultJob) { t ->
-            body.use { input ->
+        val task = DownloadService.job(T.dlVaultJob, t.body, t.category) { task ->
+            t.body.use { input ->
                 vault.output(item).use { out ->
                     val buf = ByteArray(64 * 1024)
                     while (true) {
@@ -108,7 +176,7 @@ class Downloads(private val b: Browser) {
                         if (n < 0) break
                         out.write(buf, 0, n)
                         done += n
-                        t.report(done, total)
+                        task.report(done, total)
                     }
                 }
             }
@@ -117,10 +185,10 @@ class Downloads(private val b: Browser) {
         task.onDone = { status, _ ->
             if (status == DownloadService.DONE) {
                 vault.receive(item, done)
-                b.toast(T.dlVaultDone)
+                if (!task.confidential) b.toast(T.dlVaultDone)
             } else {
                 vault.discard(item)
-                if (status == DownloadService.FAILED) b.toast(T.downloadFailed)
+                if (!task.confidential && status == DownloadService.FAILED) b.toast(T.downloadFailed)
             }
         }
         b.toast(T.dlVaultStarted)
@@ -136,17 +204,24 @@ class Downloads(private val b: Browser) {
         }
     }
 
-    private fun save(body: InputStream, name: String, mime: String, chosen: Uri?, total: Long, source: String) {
+    private fun save(t: Transfer, name: String, mime: String, chosen: Uri?, total: Long, source: String) {
+        if (t !in pending) return
         // Without it "Open" stops working for a file saved where the user chose once the device restarts.
-        if (chosen != null) runCatching {
+        if (chosen != null) catching {
             b.activity.contentResolver.takePersistableUriPermission(chosen,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
         }
         b.toast(T.downloadStarted(name = name))
         askNotifications()
         b.activity.lifecycleScope.launch {
-            val id = b.db.io { addDownload(name, mime, source) }
-            DownloadService.enqueue(b.activity, DownloadService.Task(id, name, mime, total, chosen, body))
+            val id = b.db.io { addDownload(name, mime, source, t.category) }
+            if (!handOff(t)) {
+                b.db.io { deleteDownload(id) }
+                abandon(t)
+                return@launch
+            }
+            val path = t.folder?.let { "${Environment.DIRECTORY_DOWNLOADS}/$it" }
+            DownloadService.enqueue(b.activity, DownloadService.Task(id, name, mime, total, chosen, t.body, category = t.category, relativePath = path))
             revision.intValue++
         }
     }
@@ -172,6 +247,17 @@ class Downloads(private val b: Browser) {
     }
 
     companion object {
+        internal fun downloadName(name: String): String {
+            val clean = name.map { if (it.isISOControl() || it in "\\/:*?\"<>|") '_' else it }.joinToString("").trim().trim('.')
+            if (clean.isBlank()) return "download"
+            if (clean.codePointCount(0, clean.length) <= 60 && clean.length <= 100) return clean
+            val suffix = clean.substringAfterLast('.', "").takeIf { it.length in 1..16 && it.all(Char::isLetterOrDigit) }
+            val extension = suffix?.let { ".$it" }.orEmpty()
+            val points = minOf(clean.codePointCount(0, clean.length), 60 - extension.length)
+            val end = minOf(clean.offsetByCodePoints(0, points), 100 - extension.length)
+            val safeEnd = if (clean[end - 1].isHighSurrogate()) end - 1 else end
+            return clean.substring(0, safeEnd) + extension
+        }
         fun status(e: Entry): String = when (e.extra?.split('|')?.firstOrNull()) {
             DownloadService.DONE -> T.downloadStatusDone
             DownloadService.FAILED -> T.downloadStatusFailed

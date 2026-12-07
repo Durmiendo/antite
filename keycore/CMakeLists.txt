@@ -1,4 +1,4 @@
-# The native key core (decision 0013): keycore.c over a trimmed libsodium and BearSSL's constant-time AES.
+# The native key core (decision 0013): src/*.c over a trimmed libsodium and BearSSL's constant-time AES.
 # Only the files listed here are built; tools/vendor/keycore.py copies exactly these (and the headers they use) from
 # the verified release archives. Built by the NDK for the app and by the host compiler for the JVM tests of :keyring.
 cmake_minimum_required(VERSION 3.22)
@@ -67,9 +67,11 @@ elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
     set(ARCH_SOURCES ${SODIUM_ARM64})
 endif()
 
-add_library(keycore SHARED src/keycore.c ${SODIUM_SOURCES} ${ARCH_SOURCES} ${BEARSSL_SOURCES})
+add_library(keycore SHARED src/memory.c src/ciphers.c src/keys.c ${SODIUM_SOURCES} ${ARCH_SOURCES} ${BEARSSL_SOURCES})
 
 if(NOT ANDROID)
+    find_package(Threads REQUIRED)
+    target_link_libraries(keycore PRIVATE Threads::Threads)
     find_package(JNI REQUIRED COMPONENTS JVM)
     target_include_directories(keycore PRIVATE ${JNI_INCLUDE_DIRS})
 endif()
@@ -87,7 +89,9 @@ target_compile_definitions(keycore PRIVATE
     HAVE_INLINE_ASM=1 HAVE_ATOMIC_OPS=1 HAVE_GCC_MEMORY_FENCES=1
 )
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-    target_compile_definitions(keycore PRIVATE HAVE_CPUID=1 HAVE_EMMINTRIN_H=1 HAVE_TMMINTRIN_H=1 HAVE_WMMINTRIN_H=1)
+    # HAVE_AVXINTRIN_H and HAVE_AVX_ASM let the runtime check AVX (CPUID and XCR0); without them AVX looks absent and
+    # the AES-NI code, which needs it, is never chosen. Nothing else built here reads them.
+    target_compile_definitions(keycore PRIVATE HAVE_CPUID=1 HAVE_AVXINTRIN_H=1 HAVE_AVX_ASM=1 HAVE_EMMINTRIN_H=1 HAVE_TMMINTRIN_H=1 HAVE_WMMINTRIN_H=1)
     target_compile_definitions(keycore PRIVATE BR_64=1 BR_LE_UNALIGNED=1)
 elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
     target_compile_definitions(keycore PRIVATE HAVE_ARMCRYPTO=1 HAVE_ARM_NEON=1)
@@ -104,4 +108,12 @@ target_link_options(keycore PRIVATE
     -Wl,--gc-sections -Wl,--no-undefined -Wl,--build-id=none -Wl,-z,relro,-z,now
     -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/exports.map
 )
+# Host test builds only: fault injection (see src/memory.c), Argon2's own allocations routed through it.
+option(KEYCORE_FAULTS "fail chosen allocations, for the host tests" OFF)
+if(KEYCORE_FAULTS)
+    target_compile_definitions(keycore PRIVATE KEYCORE_FAULTS=1)
+    set_source_files_properties(${S}/crypto_pwhash/argon2/argon2-core.c PROPERTIES COMPILE_OPTIONS
+        "-include;${CMAKE_CURRENT_SOURCE_DIR}/src/faults.h")
+endif()
+
 set_target_properties(keycore PROPERTIES LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/exports.map)

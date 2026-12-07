@@ -7,6 +7,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -36,6 +39,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -46,12 +50,17 @@ import dev.antite.browser.DialogButton
 import dev.antite.browser.FormField
 import dev.antite.browser.R
 import dev.antite.browser.UiDialog
+import dev.antite.browser.changeNtp
+import dev.antite.browser.loadNtp
+import dev.antite.browser.unlockCategory
 import dev.antite.browser.Urls
+import dev.antite.browser.data.CategoryId
 import dev.antite.browser.data.Entry
+import dev.antite.browser.data.NtpStore
+import dev.antite.browser.data.Tab
 import dev.antite.browser.l10n.T
+import dev.antite.browser.lang.catching
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import androidx.lifecycle.lifecycleScope
 import org.json.JSONArray
 
 @Composable
@@ -71,21 +80,15 @@ fun SiteIcon(bitmap: Bitmap?, host: String, size: Int) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun NewTabPage(b: Browser, modifier: Modifier) {
-    val p = LocalPalette.current
-    val pins = b.ntpPins
-    val frequent = b.ntpFrequent
-    val hidden = b.prefs.stringSet("hiddenHosts")
-    LaunchedEffect(b.ntpRevision, hidden) {
+internal fun NewTabPage(b: Browser, tab: Tab, category: CategoryId?, modifier: Modifier) {
+    val content = b.ntpContent?.takeIf { it.category == category && !b.categoryLocked(category) }
+    val pins = content?.pins.orEmpty()
+    val frequent = content?.frequent.orEmpty()
+    LaunchedEffect(tab, category, b.ntpRevision) {
         if (b.ntpRevision > 0) delay(150)
-        b.loadNtp()
+        b.loadNtp(tab)
     }
-    fun change(write: dev.antite.browser.data.Db.() -> Unit) {
-        b.activity.lifecycleScope.launch {
-            b.db.io(write)
-            b.ntpRevision++
-        }
-    }
+    fun change(write: NtpStore.(name: String) -> Unit) = b.changeNtp(category, write)
 
     fun editPin(pin: Entry?) = b.show(UiDialog.Form(
         if (pin == null) T.ntpTileNew else T.ntpTileEdit, null,
@@ -104,41 +107,44 @@ fun NewTabPage(b: Browser, modifier: Modifier) {
             }
             val label = v[0].trim().ifEmpty { Urls.host(u) }
             val target = u
-            change { if (pin == null) addPin(target, label) else updatePin(pin.id, target, label) }
+            change { n -> if (pin == null) add(n, target, label) else update(listOf(n), pin.id, target, label) }
             true
         },
     ))
 
-    BoxWithConstraints(modifier) {
+    BoxWithConstraints(modifier.dismissAddressOnTap(b)) {
         val cols = (maxWidth.value / 88).toInt().coerceIn(4, 8)
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 8.dp)) {
+            Header(b.categories.byId(category)?.name ?: T.tabsUnsorted)
             Header(T.ntpPinned)
             TileGrid(cols, pins.map { pin ->
-                TileData(pin.title ?: Urls.host(pin.url), pin.url ?: "", { b.openPin(pin.url ?: return@TileData, pin.extra, false) }, menu = {
+                TileData(pin.title ?: Urls.host(pin.url), pin.url ?: "", { b.openPin(pin.url ?: return@TileData, pin.extra, false) }, category = CategoryId.parse(pin.extra), menu = {
                     b.show(UiDialog.Items(pin.title?.ifEmpty { null } ?: Urls.host(pin.url), listOf(
                         DialogButton(T.openInNewTab) { b.openPin(pin.url ?: "", pin.extra, true) },
                         DialogButton(T.actionEdit) { editPin(pin) },
-                        DialogButton(T.ntpPinCategory(name = b.categories.byId(pin.extra)?.name ?: T.tabsAll)) {
-                            b.show(UiDialog.Items(T.ntpPinCategory(name = b.categories.byId(pin.extra)?.name ?: T.tabsAll),
-                                listOf(DialogButton(T.tabsAll) { change { setPinCategory(pin.id, null) } }) +
-                                    b.categories.list.map { c -> DialogButton(c.name) { change { setPinCategory(pin.id, c.id) } } }))
+                        DialogButton(T.ntpPinCategory(name = b.categories.byId(category)?.name ?: T.tabsUnsorted)) {
+                            b.show(UiDialog.Items(T.ntpPinCategory(name = b.categories.byId(category)?.name ?: T.tabsUnsorted),
+                                listOf(DialogButton(T.tabsUnsorted) { change { n -> setCategory(listOf(n), pin.id, null) } }) +
+                                    b.categories.list.map { c ->
+                                        DialogButton(c.name) {
+                                            b.unlockCategory(c) { change { n -> setCategory(listOf(n), pin.id, c.id) } }
+                                        }
+                                    }))
                         },
-                        DialogButton(T.ntpMoveLeft) { change { movePin(pin.id, -1) } },
-                        DialogButton(T.ntpMoveRight) { change { movePin(pin.id, 1) } },
-                        DialogButton(T.ntpUnpin) { change { deletePin(pin.id) } },
+                        DialogButton(T.ntpMoveLeft) { change { n -> move(listOf(n), pin.id, -1) } },
+                        DialogButton(T.ntpMoveRight) { change { n -> move(listOf(n), pin.id, 1) } },
+                        DialogButton(T.ntpUnpin) { change { n -> delete(listOf(n), pin.id) } },
                     )))
                 })
             } + TileData(T.actionAdd, "", { editPin(null) }, null, add = true), b)
             if (frequent.isNotEmpty()) {
                 Header(T.ntpFrequent)
                 TileGrid(cols, frequent.map { s ->
-                    TileData(s.host, s.url, { b.load(s.url, false) }, menu = {
+                    TileData(s.host, s.url, { b.load(s.url, false) }, category = category, menu = {
                         b.show(UiDialog.Items(s.host, listOf(
                             DialogButton(T.openInNewTab) { b.load(s.url, true) },
-                            DialogButton(T.ntpPin) { change { addPin(s.url, s.host) } },
-                            DialogButton(T.ntpRemoveFrequent) {
-                                b.prefs.edit { putStringSet("hiddenHosts", b.prefs.stringSet("hiddenHosts") + s.host) }
-                            },
+                            DialogButton(T.ntpPin) { change { n -> add(n, s.url, s.host) } },
+                            DialogButton(T.ntpRemoveFrequent) { change { hide(it, s.host) } },
                         )))
                     })
                 }, b)
@@ -147,10 +153,20 @@ fun NewTabPage(b: Browser, modifier: Modifier) {
     }
 }
 
-private class TileData(val label: String, val url: String, val open: () -> Unit, val menu: (() -> Unit)?, val add: Boolean = false)
+private fun Modifier.dismissAddressOnTap(b: Browser): Modifier = if (!b.urlFocused) this else pointerInput(b) {
+    awaitEachGesture {
+        awaitFirstDown()
+        val up = waitForUpOrCancellation() ?: return@awaitEachGesture
+        up.consume()
+        b.urlFocused = false
+    }
+}
+
+private class TileData(val label: String, val url: String, val open: () -> Unit, val menu: (() -> Unit)?, val add: Boolean = false,
+                       val category: CategoryId? = null)
 
 @Composable
-private fun Header(text: String) {
+internal fun Header(text: String) {
     Text(text, color = LocalPalette.current.textSecondary, fontSize = 14.sp, fontWeight = FontWeight.Bold,
         modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 16.dp, bottom = 8.dp))
 }
@@ -167,7 +183,7 @@ private fun TileGrid(cols: Int, tiles: List<TileData>, b: Browser) {
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Box(Modifier.size(56.dp).background(p.card, CircleShape), contentAlignment = Alignment.Center) {
-                        if (tile.add) Ico(R.drawable.ic_add) else SiteIcon(b.icons.get(Urls.host(tile.url)), Urls.host(tile.url), 36)
+                        if (tile.add) Ico(R.drawable.ic_add) else SiteIcon(b.icons.get(tile.category, Urls.host(tile.url)), Urls.host(tile.url), 36)
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(tile.label, color = p.text, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -183,16 +199,17 @@ private fun TileGrid(cols: Int, tiles: List<TileData>, b: Browser) {
 fun Suggestions(b: Browser, modifier: Modifier) {
     val p = LocalPalette.current
     val text = b.suggestQuery.trim()
-    val incognito = b.current?.incognito == true
-    var local by remember { mutableStateOf(emptyList<Entry>()) }
-    var remote by remember { mutableStateOf(emptyList<String>()) }
-    LaunchedEffect(text) {
+    val tab = b.current
+    val incognito = tab?.incognito == true
+    val category = tab?.category
+    var local by remember(tab, category) { mutableStateOf(emptyList<Entry>()) }
+    var remote by remember(tab, category) { mutableStateOf(emptyList<String>()) }
+    LaunchedEffect(text, tab, category) {
         remote = emptyList()
         if (text.isEmpty()) {
             local = emptyList()
             return@LaunchedEffect
         }
-        val category = b.current?.category
         local = if (incognito) emptyList() else b.db.io {
             val marks = if (Browser.BOOKMARKS_ENABLED) bookmarkSuggestions(text, 5) else emptyList()
             val seen = marks.mapNotNull { it.url }.toHashSet()
@@ -203,8 +220,9 @@ fun Suggestions(b: Browser, modifier: Modifier) {
         val suggest = b.prefs.suggestUrl ?: return@LaunchedEffect
         delay(150)
         b.engine.fetch(suggest + Uri.encode(text), 64 * 1024) { bytes ->
-            if (bytes == null || b.suggestQuery.trim() != text) return@fetch
-            remote = runCatching {
+            if (bytes == null || b.suggestQuery.trim() != text || b.current !== tab ||
+                tab?.category != category || (tab != null && b.tabLocked(tab))) return@fetch
+            remote = catching {
                 val items = JSONArray(String(bytes)).getJSONArray(1)
                 (0 until minOf(items.length(), 6)).map { items.getString(it) }
             }.getOrDefault(emptyList())
@@ -212,7 +230,8 @@ fun Suggestions(b: Browser, modifier: Modifier) {
     }
     if (text.isEmpty()) return
     val looksUrl = (' ' !in text && '.' in text && !text.endsWith(".")) || "://" in text
-    LazyColumn(modifier) {
+    val panel = if (b.current?.url?.let(Urls::isBlank) == true) modifier.dismissAddressOnTap(b) else modifier
+    LazyColumn(panel) {
         item {
             SuggestRow(if (looksUrl) R.drawable.ic_public else R.drawable.ic_search, null, text,
                 if (looksUrl) T.suggestGo else T.suggestSearch, { b.navigate(text) }, null)
@@ -233,7 +252,7 @@ private fun SuggestRow(icon: Int, url: String?, title: String, sub: String?, go:
         val host = url?.let { Urls.host(it) }
         if (host != null) {
             val b = LocalBrowser.current
-            val bmp = b?.icons?.get(host)
+            val bmp = b?.icons?.get(b.current?.category, host)
             if (bmp != null) SiteIcon(bmp, host, 24) else Ico(icon)
         } else Ico(icon)
         Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {

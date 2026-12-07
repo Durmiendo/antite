@@ -1,4 +1,4 @@
-"""Long press on a switcher chip: a category's chip opens its menu (settings, rename, move, delete), "Все" opens the
+"""Long press on a switcher chip: a category's chip opens its menu (settings, rename, move, delete), "Несортированные" opens the
 tabs settings and "Инкогнито" the incognito settings.
 
 Usage: python3 -I tools/e2e/category_menu.py --serial HOST:PORT
@@ -109,8 +109,8 @@ def main():
         if RENAMED in chips(d):
             d.fail("the category is still in the strip")
 
-        print("5. \"Все\" opens the tabs settings, \"Инкогнито\" the incognito settings")
-        long_press(d, "Все")
+        print("5. \"Несортированные\" opens the tabs settings, \"Инкогнито\" the incognito settings")
+        long_press(d, "Несортированные")
         d.wait("Мои категории", exact=True)
         to_browser(d)
         open_switcher(d)

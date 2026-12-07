@@ -1,10 +1,14 @@
 package dev.antite.browser
 
 import androidx.annotation.DrawableRes
+import dev.antite.browser.data.CategoryId
+import dev.antite.browser.data.MediaVault
 import dev.antite.browser.l10n.T
 import dev.antite.engine.Prompt
 
 class DialogButton(val label: String, val action: () -> Unit = {})
+
+enum class UploadSource { RECENT, IMAGES, DOWNLOADS, DEVICE }
 
 class FormField(
     val label: String,
@@ -16,6 +20,10 @@ class FormField(
 
 sealed interface UiDialog {
     val onDismiss: () -> Unit
+
+    class Scoped(val category: CategoryId, val dialog: UiDialog, val accessible: () -> Boolean) : UiDialog {
+        override val onDismiss get() = dialog.onDismiss
+    }
 
     class Message(
         val title: String? = null,
@@ -39,6 +47,15 @@ sealed interface UiDialog {
         val confirm: String,
         val onConfirm: (List<Boolean>) -> Unit,
         override val onDismiss: () -> Unit = {},
+    ) : UiDialog
+
+    class VaultFiles(
+        val files: List<MediaVault.Item>,
+        val folders: List<MediaVault.Folder>,
+        val multiple: Boolean,
+        val onSource: (UploadSource) -> Unit,
+        val onPick: (List<MediaVault.Item>) -> Unit,
+        override val onDismiss: () -> Unit,
     ) : UiDialog
 
     class Form(

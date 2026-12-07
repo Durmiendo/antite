@@ -68,24 +68,24 @@ import dev.antite.engine.Prompt
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
+import java.time.format.DateTimeParseException
 
 @Composable
 fun DialogHost(b: Browser) {
-    val d = b.dialogs.firstOrNull() ?: return
-    val close: () -> Unit = {
-        b.dialogs.remove(d)
-        d.onDismiss()
-    }
+    val queued = b.dialogs.firstOrNull() ?: return
+    val d = if (queued is UiDialog.Scoped && queued.accessible()) queued.dialog else queued
+    fun close() { if (b.dialogs.remove(queued)) queued.onDismiss() }
     when (d) {
-        is UiDialog.Message -> MessageDialog(d.title, d.message, d.icon, d.buttons, d.stacked, close)
-        is UiDialog.Items -> ItemsDialog(d.title, d.items, close)
-        is UiDialog.Checks -> ChecksDialog(d, close)
-        is UiDialog.Form -> FormDialog(d.title, d.message, d.fields, d.confirm, { d.onConfirm(it) }, close)
-        is UiDialog.Engine -> EnginePromptDialog(d.prompt) { b.dialogs.remove(d) }
-        is UiDialog.Password -> PasswordDialog(d, close)
+        is UiDialog.Message -> MessageDialog(d.title, d.message, d.icon, d.buttons, d.stacked, ::close)
+        is UiDialog.Items -> ItemsDialog(d.title, d.items, ::close)
+        is UiDialog.Checks -> ChecksDialog(d, ::close)
+        is UiDialog.VaultFiles -> if (b.vaultAccess.open) VaultFilesDialog(b.mediaVault, d, ::close) else LaunchedEffect(d) { close() }
+        is UiDialog.Form -> FormDialog(d.title, d.message, d.fields, d.confirm, { d.onConfirm(it) }, ::close)
+        is UiDialog.Engine -> EnginePromptDialog(d.prompt) { b.dialogs.remove(queued) }
+        is UiDialog.Password -> PasswordDialog(d, ::close)
+        is UiDialog.Scoped -> LaunchedEffect(queued) { close() }
     }
 }
-
 @Composable
 internal fun DialogTitleText(text: String?) = DialogTitle(text)
 
@@ -231,7 +231,7 @@ fun FormDialog(
             Buttons(listOf(T.actionCancel to close, confirm to { if (onConfirm(values.toList())) close() }), false)
         }
     }
-    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    LaunchedEffect(Unit) { focusQuietly(focus) }
 }
 
 @Composable
@@ -343,7 +343,7 @@ private fun DateTimeDialog(prompt: Prompt.DateTime, remove: () -> Unit, dismiss:
             }
         }
         else -> {
-            val initial = prompt.value?.take(10)?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+            val initial = prompt.value?.take(10)?.let { try { LocalDate.parse(it) } catch (e: DateTimeParseException) { null } }
             val state = rememberDatePickerState(initial?.atStartOfDay(ZoneOffset.UTC)?.toInstant()?.toEpochMilli())
             DatePickerDialog(onDismissRequest = dismiss, confirmButton = {
                 TextButton(onClick = {

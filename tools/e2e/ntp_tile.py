@@ -1,4 +1,4 @@
-"""Leaving address editing: Back on a new tab and opening a tile must bring the toolbar back to showing the address.
+"""Leave address editing on a new tab by tapping outside or pressing Back, then open a tile.
 
 Usage: python3 -I tools/e2e/ntp_tile.py --serial HOST:PORT
 
@@ -24,7 +24,14 @@ def main():
     d.wait("Меню", timeout=30, exact=True)
     time.sleep(3)
 
-    print("1. Back on a new tab leaves address editing")
+    print("1. Tapping outside the address field on a new tab leaves editing")
+    d.tap("Новая вкладка")
+    d.wait("Введите запрос или URL", exact=True)
+    _, y = d.center(d.wait("Закреплённые", exact=True))
+    d.shell(f"input tap 10 {y}")
+    d.wait("Меню", timeout=6, exact=True)
+
+    print("2. Back on a new tab leaves address editing")
     d.tap("Новая вкладка")
     time.sleep(2)
     d.shell("input keyevent BACK")
@@ -32,7 +39,18 @@ def main():
     if d.find("Меню", exact=True) is None:
         d.fail("toolbar stayed in address editing after Back")
 
-    print("2. a tile opens the site and the toolbar shows its address")
+    print("3. Tapping the empty area below suggestions leaves editing")
+    d.tap("Новая вкладка")
+    d.wait("Введите запрос или URL", exact=True)
+    d.type("focustest.invalid")
+    d.wait("Перейти", exact=True)
+    height = int(d.shell("wm size").split()[-1].split("x")[1])
+    d.shell(f"input tap 10 {height * 45 // 100}")
+    d.wait("Меню", timeout=6, exact=True)
+
+    print("4. A tile opens the site even when the address field starts focused")
+    d.tap("Новая вкладка")
+    d.wait("Введите запрос или URL", exact=True)
     d.tap("example.com", exact=True)
     d.wait("Меню", timeout=10, exact=True)
     time.sleep(3)

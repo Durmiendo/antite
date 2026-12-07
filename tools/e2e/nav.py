@@ -110,7 +110,7 @@ def chip_count(d, name):
         t = n.get("text") or ""
         bx1, by1, bx2, by2 = d.bounds(n)
         # A hundred tabs and more are drawn as ":D".
-        if (t.isdigit() or t == ":D") and abs((by1 + by2) - (y1 + y2)) < 20 and 0 <= bx1 - x2 < 60:
+        if (t.isdigit() or t == ":D") and by1 <= (y1 + y2) / 2 <= by2 and 0 <= bx1 - x2 < 60:
             return int(t) if t.isdigit() else 100
     return None
 
@@ -118,7 +118,7 @@ def chip_count(d, name):
 def set_each_count(d, on):
     """The switch row exposes no checked state, so the strip tells whether counts are drawn."""
     open_switcher(d)
-    shown = chip_count(d, "Все") is not None
+    shown = chip_count(d, "Несортированные") is not None
     d.shell("input keyevent BACK")
     time.sleep(1)
     if shown == on:
@@ -127,3 +127,10 @@ def set_each_count(d, on):
     d.scroll_to("Число вкладок у каждой категории")
     d.tap("Число вкладок у каждой категории", exact=True)
     to_browser(d)
+
+
+def open_category_settings(d):
+    open_tabs_settings(d)
+    d.scroll_to("Мои категории")
+    d.tap("Мои категории", exact=True)
+    time.sleep(1)

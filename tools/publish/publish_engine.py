@@ -231,7 +231,12 @@ def main():
         shell = {"version": code, "apk": {abi: apk for abi in ABIS}}
     index = {
         "format": 1,
-        "engines": [entry] + [e for e in old["engines"] if e["id"] != entry["id"]],
+        "engines": [entry] + [
+            e for e in old["engines"]
+            if e["id"] != entry["id"] or e["api"] != api or (
+                e["version"] != version and e.get("minShell", 1) < min_shell
+            )
+        ],
     }
     if shell:
         index["shell"] = shell

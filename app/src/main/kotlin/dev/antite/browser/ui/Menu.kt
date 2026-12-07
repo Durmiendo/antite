@@ -63,6 +63,7 @@ import dev.antite.browser.showFind
 import dev.antite.browser.toggleBookmark
 import dev.antite.browser.toggleDark
 import dev.antite.browser.toggleDesktop
+import dev.antite.browser.showVault
 import dev.antite.browser.translate
 
 private sealed interface MenuEntry {
@@ -132,7 +133,7 @@ fun BrowserMenu(b: Browser) {
         if (b.translation == null) null
         else MenuEntry.Item(R.drawable.ic_translate, if (t.translated) T.menuShowOriginal else T.menuTranslate) { b.translate(t) },
         MenuEntry.Sub(R.drawable.ic_home_repair_service, T.menuMoreTools) { more = true },
-        MenuEntry.Item(R.drawable.ic_install_desktop, T.menuInstallShortcut) { b.activity.addShortcut(t, b.icons.get(Urls.host(t.url))) },
+        MenuEntry.Item(R.drawable.ic_install_desktop, T.menuInstallShortcut) { b.activity.addShortcut(t, b.icons.get(t.category, Urls.host(t.url))) },
         MenuEntry.Item(R.drawable.ic_description, T.menuViewSource) {
             if (t.url.isNotEmpty() && !t.url.startsWith("view-source:")) b.openTab("view-source:" + t.url, t.incognito, t, true)
         },

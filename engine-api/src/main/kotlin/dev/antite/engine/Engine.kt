@@ -50,15 +50,22 @@ interface EngineView {
 
     fun show(tab: EngineTab?)
 
+    // ARGB colour laid over the view each time show changes the tab, until the new tab draws itself: the picture of
+    // the tab shown before never stays on screen, a tab of a locked category included.
+    fun setCover(argb: Int) {}
+
     fun capture(done: (Bitmap?) -> Unit)
 
     fun setToolbarMaxHeight(px: Int)
 
     fun setVerticalClipping(px: Int)
 
+    // The page is covered (a full-screen page of the browser, a lock): nothing of it may reach accessibility services.
+    fun setAccessibilityHidden(hidden: Boolean) {}
+
     // Whether the touch in progress may pull the page down to refresh: the page did not take it for itself and
-    // nothing under the finger, an inner scrolling box included, can scroll up. Null while the engine has not
-    // answered for this touch, or when it cannot tell.
+    // nothing under the finger, an inner scrolling box included, can scroll up. False while the engine has not answered
+    // for this touch yet; null when it cannot tell at all.
     fun canPullToRefresh(): Boolean? = null
 }
 

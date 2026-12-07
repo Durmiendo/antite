@@ -1,12 +1,9 @@
 package dev.antite.engine.gecko
 
 import android.content.Context
-import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
-import android.view.MotionEvent
-import android.view.View
 import dev.antite.engine.AutofillStore
 import dev.antite.engine.BackgroundService
 import dev.antite.engine.Capability
@@ -48,9 +45,7 @@ import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSession.PermissionDelegate
 import org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission
-import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.GeckoWebExecutor
-import org.mozilla.geckoview.PanZoomController
 import org.mozilla.geckoview.WebRequest
 import org.mozilla.geckoview.StorageController
 import org.mozilla.geckoview.TranslationsController.RuntimeTranslation
@@ -109,10 +104,10 @@ class GeckoEngine private constructor(internal val context: Context) : Engine {
             context,
             GeckoRuntimeSettings.Builder().configFilePath(writeConfig(context)).build(),
         )
-        runtime.webExtensionController.ensureBuiltIn(ICONS_EXTENSION_URL, ICONS_EXTENSION_ID).accept({ e ->
+        installPageMessages(runtime.webExtensionController, ICONS_EXTENSION_URL, ICONS_EXTENSION_ID) { e ->
             iconsExtension = e
             liveTabs.forEach { it.attachIconMessages() }
-        }, { err -> Log.w("Antite", "icons extension failed", err) })
+        }
     }
 
     override val backgroundServices = listOf(
@@ -230,7 +225,7 @@ class GeckoEngine private constructor(internal val context: Context) : Engine {
         result.accept({ resp ->
             val body = resp?.body
             if (resp == null || resp.statusCode !in 200..299 || body == null) {
-                runCatching { body?.close() }
+                try { body?.close() } catch (e: java.io.IOException) { Log.w("Antite", "fetch body not closed", e) }
                 main.post { done(null) }
                 return@accept
             }
@@ -627,51 +622,4 @@ internal fun geckoTypes(p: SitePermission): List<String> = when (p) {
     SitePermission.LOCAL_DEVICE -> listOf("loopback-network")
     SitePermission.TRACKING_EXCEPTION -> listOf("trackingprotection")
     SitePermission.STORAGE_ACCESS -> emptyList()
-}
-
-// Asks Gecko on each finger down who takes the touch and where the content under it can still scroll, as Fenix does
-// for pull to refresh; the answer comes asynchronously, before the first moves of the gesture.
-internal class TouchGeckoView(context: Context) : GeckoView(context) {
-    @Volatile
-    var pullAllowed: Boolean? = null
-        private set
-
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (event.actionMasked != MotionEvent.ACTION_DOWN) return super.onTouchEvent(event)
-        pullAllowed = null
-        onTouchEventForDetailResult(event).accept({ r ->
-            if (r == null) return@accept
-            val byPage = r.handledResult() == PanZoomController.INPUT_RESULT_HANDLED_CONTENT ||
-                r.handledResult() == PanZoomController.INPUT_RESULT_IGNORED
-            val canScrollUp = r.scrollableDirections() and PanZoomController.SCROLLABLE_FLAG_TOP != 0
-            val canOverscroll = r.overscrollDirections() and PanZoomController.OVERSCROLL_FLAG_VERTICAL != 0
-            pullAllowed = !byPage && !canScrollUp && canOverscroll
-        }, { pullAllowed = false })
-        return true
-    }
-}
-
-internal class GeckoEngineView(private val gecko: TouchGeckoView) : EngineView {
-    override val view: View get() = gecko
-
-    override fun show(tab: EngineTab?) {
-        val session = (tab as GeckoTab?)?.session
-        if (gecko.session === session) return
-        gecko.releaseSession()
-        if (session != null) gecko.setSession(session)
-    }
-
-    override fun capture(done: (Bitmap?) -> Unit) {
-        try {
-            gecko.capturePixels().accept({ done(it) }, { done(null) })
-        } catch (e: Exception) {
-            done(null)
-        }
-    }
-
-    override fun setToolbarMaxHeight(px: Int) = gecko.setDynamicToolbarMaxHeight(px)
-
-    override fun setVerticalClipping(px: Int) = gecko.setVerticalClipping(px)
-
-    override fun canPullToRefresh(): Boolean? = gecko.pullAllowed
 }

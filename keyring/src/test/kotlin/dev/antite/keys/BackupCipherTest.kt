@@ -21,7 +21,7 @@ class BackupCipherTest {
     fun fastKdf() {
         kdf = KeyRing.Kdf { password, salt, params ->
             asked += params
-            MessageDigest.getInstance("SHA-512").digest(password + salt + params.toString().toByteArray())
+            CoreKey.import(MessageDigest.getInstance("SHA-512").digest(password + salt + params.toString().toByteArray()))
         }
         BackupCipher.params = KeyRing.KdfParams(2, 64, 1)
     }
@@ -40,6 +40,17 @@ class BackupCipherTest {
         for (size in listOf(0, 1, BackupCipher.CHUNK - 1, BackupCipher.CHUNK, BackupCipher.CHUNK + 1, 3 * BackupCipher.CHUNK + 7)) {
             val plain = Random(size).nextBytes(size)
             assertArrayEquals("size $size", plain, open(seal(plain, "пароль"), "пароль"))
+        }
+    }
+
+    // The text in the open before the header (how to open the file without the browser) is passed over, short or long.
+    @Test
+    fun aTextBeforeTheHeaderIsPassedOver() {
+        val plain = Random(3).nextBytes(5000)
+        for (text in listOf("x", "short", "# How to open\n" + "q".repeat(70_000))) {
+            val out = ByteArrayOutputStream()
+            BackupCipher.encrypt(out, "pw".toCharArray(), kdf, preamble = text.toByteArray()).use { it.write(plain) }
+            assertArrayEquals(text, plain, open(out.toByteArray(), "pw"))
         }
     }
 
@@ -78,7 +89,7 @@ class BackupCipherTest {
 
     @Test
     fun hugeWorkIsRefusedBeforeDerivingTheKey() {
-        for ((offset, value) in listOf(9 to 1000, 13 to 4 * 1024 * 1024, 13 to 0)) {
+        for ((offset, value) in listOf(10 to 1000, 14 to 4 * 1024 * 1024, 14 to 0)) {
             val sealed = seal(byteArrayOf(1, 2, 3), "p")
             ByteBuffer.wrap(sealed).putInt(offset, value)
             asked.clear()
@@ -98,8 +109,33 @@ class BackupCipherTest {
     }
 
     @Test
-    fun newFilesAreVersion2() {
-        assertEquals(2, seal(byteArrayOf(), "p")[8].toInt())
+    fun newFilesAreVersion3InXChaChaByDefault() {
+        val sealed = seal(byteArrayOf(), "p")
+        assertEquals(3, sealed[8].toInt())
+        assertEquals(Cipher256.XCHACHA.id, sealed[9].toInt())
+    }
+
+    @Test
+    fun everyCipherRoundTrips() {
+        val plain = ByteArray(BackupCipher.CHUNK + 5) { (it % 241).toByte() }
+        for (c in Cipher256.entries) {
+            val out = ByteArrayOutputStream()
+            BackupCipher.encrypt(out, "pw".toCharArray(), kdf, c).use { it.write(plain) }
+            val sealed = out.toByteArray()
+            assertEquals(c.id, sealed[9].toInt())
+            assertArrayEquals(c.name, plain, open(sealed, "pw"))
+        }
+    }
+
+    // The cipher byte is under the tag: another cipher named in the header does not open the file.
+    @Test
+    fun swappedCipherIsRejected() {
+        val out = ByteArrayOutputStream()
+        BackupCipher.encrypt(out, "pw".toCharArray(), kdf, Cipher256.CASCADE).use { it.write(byteArrayOf(1, 2, 3)) }
+        for (other in listOf(Cipher256.AES, Cipher256.XCHACHA)) {
+            val sealed = out.toByteArray().also { it[9] = other.id.toByte() }
+            assertThrows(WrongPasswordException::class.java) { open(sealed, "pw") }
+        }
     }
 
     // Written by build 16 (PBKDF2, 1000 rounds); old backups must still open.
@@ -108,5 +144,15 @@ class BackupCipherTest {
         val v1 = "414e54495445424b01000003e86013061dfd8431ed43a2546b34d52874d07ebf4c91150abc000000200884c4466c44c2dcdeab8dd0fc12e6d0daa0e58cf308f832d9c4b90662f6a1dc".chunked(2).map { it.toInt(16).toByte() }.toByteArray()
         assertEquals("version 1 backup", String(open(v1, "old")))
         assertThrows(WrongPasswordException::class.java) { open(v1, "new") }
+    }
+
+    @Test
+    fun version2BackupStillOpens() {
+        val hex = "414e54495445424b02000000020000004001000102030405060708090a0b0c0d0e0f1011121314151617" +
+            "0000002096259cf5fca5eaff6a19c1bdd13fd7faed711a644ebb098a5fc8ee6d21db7262"
+        val fixture = hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        assertEquals("version 2 backup", String(open(fixture, "old")))
+        assertEquals(listOf(KeyRing.KdfParams(2, 64, 1)), asked)
+        assertThrows(WrongPasswordException::class.java) { open(fixture, "new") }
     }
 }

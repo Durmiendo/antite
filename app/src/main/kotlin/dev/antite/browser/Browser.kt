@@ -18,16 +18,20 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import dev.antite.browser.data.Categories
+import dev.antite.browser.data.CategoryFiles
+import dev.antite.browser.data.CategoryId
+import dev.antite.browser.data.ClosedTabs
+import dev.antite.browser.data.ContainerId
 import dev.antite.browser.data.Db
-import dev.antite.browser.data.Entry
 import dev.antite.browser.data.HistoryStore
 import dev.antite.browser.data.Secure
+import dev.antite.browser.data.TabsPage
 import dev.antite.browser.engine.EngineUpdates
 import dev.antite.browser.data.IconCache
 import dev.antite.browser.data.MediaVault
+import dev.antite.browser.data.NtpStore
 import dev.antite.browser.data.Options
 import dev.antite.browser.data.Prefs
-import dev.antite.browser.data.Site
 import dev.antite.browser.data.SitePerms
 import dev.antite.browser.data.Tab
 import dev.antite.browser.data.Containers
@@ -78,8 +82,11 @@ class Browser(val activity: MainActivity, val engine: Engine) {
     val db = Db.get(activity)
     val vault = Vault.get(activity)
     val perms = SitePerms(activity, prefs, engine)
-    val icons = IconCache(activity, engine) { prefs.bool("siteIcons", true) }
-    private val store = TabStore(activity)
+    internal val store = TabStore(Secure.disk(activity), activity.filesDir, { categoryKeys.key(it) }, { Secure.cipher(activity) }, Secure.LastTab)
+    internal val tabFiles = CategoryFiles(Secure.disk(activity), activity.filesDir, { categoryKeys.key(it) }, { Secure.cipher(activity) })
+    val icons = IconCache(activity, engine, tabFiles) { prefs.bool("siteIcons", true) }
+    val closedTabs = ClosedTabs(tabFiles)
+    val ntp = NtpStore(tabFiles)
     val downloads = Downloads(this)
     val engineNews = EngineNews(this)
     internal val media = MediaPlayback(activity)
@@ -88,7 +95,7 @@ class Browser(val activity: MainActivity, val engine: Engine) {
 
     val tabs = mutableStateListOf<Tab>()
     var current by mutableStateOf<Tab?>(null)
-        private set
+        internal set
     val mediaVault = MediaVault.get(activity)
     val containers = Containers(prefs)
 
@@ -96,14 +103,15 @@ class Browser(val activity: MainActivity, val engine: Engine) {
     var libraryKind by mutableStateOf(LibraryKind.HISTORY)
     var settingsSite by mutableStateOf<String?>(null)
     // A switcher page key: settings open on that category's page, or on tabs or incognito for the fixed pages.
-    var settingsCategory by mutableStateOf<String?>(null)
+    var settingsCategory by mutableStateOf<TabsPage?>(null)
     var settingsOpenCount by mutableStateOf(0)
     val categories = Categories(activity, prefs)
-    // The switcher's page: Categories.ALL, Categories.INCOGNITO or a category id.
-    var switcherPage by mutableStateOf(Categories.ALL)
+    internal var categoryToResume: CategoryId? = null
+    internal var resumingCategory = false
+    var switcherPage by mutableStateOf<TabsPage>(TabsPage.Unsorted)
     val locks = Locks(object : Locks.Settings {
         override val incognitoLock get() = prefs.bool("incognitoLock", false)
-        override fun categoryLock(id: String) = categories.byId(id)?.locked == true
+        override fun categoryLock(id: CategoryId) = categories.byId(id)?.locked == true
         override val vaultLockOnExit get() = prefs.int("vaultLock", 0) == 0
         override val vaultLockMinutes get() = when (prefs.int("vaultLock", 0)) {
             1 -> 5
@@ -111,7 +119,6 @@ class Browser(val activity: MainActivity, val engine: Engine) {
             else -> null
         }
     })
-    val unlockedCategories get() = locks.unlockedCategories
 
     // Where a full-screen page comes from in the window animation style: the last touch in the browser's own interface
     // and the tab card picked in the switcher. Read once when a page starts opening or closing, so not state.
@@ -132,10 +139,11 @@ class Browser(val activity: MainActivity, val engine: Engine) {
     val translation get() = if (TRANSLATION_ENABLED) engine.translation else null
     val defaultBrowser = DefaultBrowserOffer(activity, prefs, ::toast)
     val vaultAccess = VaultAccess(this)
-    val categoryKeys = CategoryKeys(Secure.disk(activity), File(activity.filesDir, "history/keys"), { ring.withKey(KeyRing.HISTORY, it) }, { Secure.cipher(activity) })
-    val history = HistoryStore(Secure.disk(activity), File(activity.filesDir, "history"), categoryKeys::key, { Secure.cipher(activity) })
-    // The history page shows this: Categories.ALL or a category id.
-    var historyScope by mutableStateOf(Categories.ALL)
+    val categoryKeys = CategoryKeys(Secure.disk(activity), File(activity.filesDir, "history/keys"), { ring.withKey(KeyRing.HISTORY, it) },
+        { Secure.cipher(activity) }) { name, dir -> Secure.categoryRing(activity, name, dir) }
+    val history = HistoryStore(Secure.disk(activity), File(activity.filesDir, "history"), categoryKeys::key, { Secure.cipher(activity) }, Secure.historyKeys(activity))
+    // The category the history page shows; null for "All".
+    var historyScope by mutableStateOf<CategoryId?>(null)
     // The tab whose last picture is drawn over the page while it loads again after being lost in the background.
     var restoreCover by mutableStateOf<Tab?>(null)
         internal set
@@ -147,9 +155,7 @@ class Browser(val activity: MainActivity, val engine: Engine) {
     var suggestQuery by mutableStateOf("")
     var suggestFill by mutableStateOf<String?>(null)
     var ntpRevision by mutableStateOf(0)
-    // Kept here, so the new tab page shows its tiles from its first frame and only refreshes them.
-    var ntpPins by mutableStateOf(emptyList<Entry>())
-    var ntpFrequent by mutableStateOf(emptyList<Site>())
+    internal var ntpContent by mutableStateOf<NtpContent?>(null)
     var extensionPopup by mutableStateOf<EngineTab?>(null)
 
     // The scroll of the current tab's page: pull to refresh may start only when the page is at the top.
@@ -166,7 +172,6 @@ class Browser(val activity: MainActivity, val engine: Engine) {
 
     var barsHidden by mutableStateOf(false)
         private set
-    private var lastScrollY = -1
     val toolbarMotion = ToolbarMotion(this)
 
     init {
@@ -176,7 +181,6 @@ class Browser(val activity: MainActivity, val engine: Engine) {
         perms.wipeLegacyOnce()
         applyEngineSettings()
         EngineUpdates.schedule(activity)
-        activity.lifecycleScope.launch { loadNtp() }
         engine.setAutofillStore(AutofillBridge(vault, activity.lifecycleScope) { then, cancelled -> unlockSecrets(T.keysUnlock, then, cancelled) })
         engine.setNotificationHandler(WebNotifications(activity))
         engine.extensions?.let { ext ->
@@ -188,18 +192,6 @@ class Browser(val activity: MainActivity, val engine: Engine) {
                 extensionPopup = tab
             }
         }
-    }
-
-    suspend fun loadNtp() {
-        val hidden = prefs.stringSet("hiddenHosts")
-        val count = prefs.pick("ntpFrequent", Options.frequentSites, 3, Options.customFrequent)
-        val category = current?.category
-        val (pins, frequent) = db.io {
-            val list = pins()
-            list to historyOr(emptyList()) { frequent(category, hidden + list.map { Urls.host(it.url) }, count) }
-        }
-        ntpPins = pins
-        ntpFrequent = frequent
     }
 
     fun applyEngineSettings() = engine.applySettings(prefs.engineSettings(perms, engine.backgroundServices))
@@ -227,51 +219,31 @@ class Browser(val activity: MainActivity, val engine: Engine) {
         fallback
     }
 
-    // Their logs and keys go: what was recorded cannot be read again, even from a copy of the files. Needs no key.
-    fun eraseHistory(categories: Collection<String?>) = categories.forEach {
-        history.forget(it)
-        categoryKeys.forget(HistoryStore.nameOf(it))
-    }
+    fun eraseHistory(categories: Collection<CategoryId?>) = history.erase(categories)
 
     // What the history page lists for its scope: a locked category lists nothing until it is opened.
-    fun historyCategories(): List<String?> = when (val s = historyScope) {
-        Categories.ALL -> openCategories()
-        else -> when {
-            categories.byId(s) == null -> openCategories()
+    fun historyCategories(): List<CategoryId?> {
+        val s = historyScope
+        return when {
+            s == null || categories.byId(s) == null -> openCategories()
             categoryLocked(s) -> emptyList()
             else -> listOf(s)
         }
     }
 
     // Categories whose history "Все" shows: those open now, and the tabs outside any category.
-    fun openCategories(): List<String?> = listOf<String?>(null) + categories.list.filter { !categoryLocked(it.id) }.map { it.id }
+    fun openCategories(): List<CategoryId?> = listOf<CategoryId?>(null) + categories.list.filter { !categoryLocked(it.id) }.map { it.id }
 
-    // Before this store, history was one SQLite table: it goes into every category, as the user decided, then the table
-    // is emptied. Tried again on the next start while the key ring is locked.
-    private suspend fun moveOldHistory() {
-        if (prefs.bool("historyMoved", false)) return
-        val moved = db.io {
-            val pages = oldHistory()
-            historyOr(false) {
-                (listOf<String?>(null) + categories.list.map { it.id }).forEach { import(it, pages) }
-                true
-            }.also { if (it) dropOldHistory() }
-        }
-        if (moved) prefs.edit { putBoolean("historyMoved", true) }
-    }
-
-    fun restore() {
-        activity.lifecycleScope.launch { moveOldHistory() }
-        val loaded = store.load()
-        tabs.addAll(loaded.tabs)
-        val sel = tabs.firstOrNull { it.id == loaded.selected } ?: tabs.lastOrNull()
-        if (sel != null) switchTo(sel)
+    fun restore(allowCategoryUnlock: Boolean) {
+        reconcileCategoryLocks()
+        categoryToResume = startupCategory(allowCategoryUnlock)
+        restoreTabs()
     }
 
     // Tabs behind a lock are not counted anywhere: the count would tell how many there are.
     fun incognitoCount(incognito: Boolean) = tabs.count { it.incognito == incognito && !tabLocked(it) }
 
-    fun newTabAndFocus(incognito: Boolean, category: String? = if (incognito) null else current?.category) {
+    fun newTabAndFocus(incognito: Boolean, category: CategoryId? = if (incognito) null else current?.category) {
         openTab("about:blank", incognito, null, true, category)
         urlFocused = true
     }
@@ -279,8 +251,8 @@ class Browser(val activity: MainActivity, val engine: Engine) {
     // Without a word about the container, a tab opened from a page stays in that page's container and a new tab of a
     // category takes the category's one.
     fun openTab(url: String, incognito: Boolean, parent: Tab?, select: Boolean,
-                category: String? = parent?.category?.takeIf { !incognito },
-                container: String? = if (parent != null) parent.container else categories.byId(category)?.container): Tab {
+                category: CategoryId? = parent?.category?.takeIf { !incognito },
+                container: ContainerId? = if (parent != null) parent.container else categories.byId(category)?.container): Tab {
         val t = Tab.create(incognito)
         t.url = url
         t.category = category?.takeIf { !incognito && categories.byId(it) != null }
@@ -303,13 +275,14 @@ class Browser(val activity: MainActivity, val engine: Engine) {
         javascript = perms.decide(SitePerms.JS, Urls.siteHost(t.url)) == SitePerms.ALLOW,
         state = if (withState) t.state else null,
         url = t.url,
-        container = t.container?.takeIf { !t.incognito },
+        container = t.container?.takeIf { !t.incognito }?.value,
     )
 
     fun ensureSession(t: Tab): EngineTab =
         t.engineTab ?: engine.createTab(options(t, true), TabSession(this, t)).also { t.engineTab = it }
 
     fun switchTo(t: Tab) {
+        if (categoryLocked(t.category)) return
         val prev = current
         if (prev != null && prev !== t) prev.engineTab?.apply {
             setActive(false)
@@ -323,7 +296,7 @@ class Browser(val activity: MainActivity, val engine: Engine) {
         engineView?.show(s)
         s.setActive(true)
         s.setPriority(true)
-        lastScrollY = -1
+        toolbarMotion.resetScroll()
         pageScrollY = 0
         setToolbarHidden(0f)
         hideFind()
@@ -336,7 +309,7 @@ class Browser(val activity: MainActivity, val engine: Engine) {
 
     fun attachView(view: EngineView) {
         engineView = view
-        current?.let { view.show(ensureSession(it)) }
+        current?.takeUnless { categoryLocked(it.category) }?.let { view.show(ensureSession(it)) }
     }
 
     private fun trimSessions() {
@@ -353,19 +326,21 @@ class Browser(val activity: MainActivity, val engine: Engine) {
         val i = tabs.indexOf(t)
         if (i < 0) return
         tabs.removeAt(i)
+        if (pullRefreshTab === t) pullRefreshTab = null
         if (t === current) engineView?.show(null)
         t.engineTab?.close()
         t.engineTab = null
-        store.deleteThumb(t.id)
+        store.deleteThumb(t)
         if (!t.incognito && !Urls.isBlank(t.url)) {
             val url = t.url
             val title = t.title
             val state = t.state
-            activity.lifecycleScope.launch { db.io { addClosed(url, title, state) } }
+            val category = t.category
+            activity.lifecycleScope.launch { db.io { closedTabs.add(category, url, title, state) } }
         }
         if (t === current) {
             current = null
-            val next = nextAfterClose(tabs, t, i)
+            val next = nextAfterClose(tabs, t, i) { !tabLocked(it) }
             when {
                 next != null -> switchTo(next)
                 overlay == Overlay.SWITCHER -> {}
@@ -381,8 +356,6 @@ class Browser(val activity: MainActivity, val engine: Engine) {
         scheduleSave()
     }
 
-    fun loadThumb(t: Tab) = store.loadThumb(t)
-
     fun scheduleSave() {
         main.removeCallbacks(saveTask)
         main.postDelayed(saveTask, 1500)
@@ -390,23 +363,18 @@ class Browser(val activity: MainActivity, val engine: Engine) {
 
     fun saveNow() {
         main.removeCallbacks(saveTask)
-        store.save(tabs, current)
+        store.save(tabs, current, lastToKeep(), categoryToRemember())
     }
 
     fun captureThumb(t: Tab?) {
         if (t == null || t !== current || overlay == Overlay.SWITCHER) return
-        // Nothing of the page is on screen while it is lost or still under its old picture.
-        if (t.engineTab == null || restoreCover === t) return
+        if (t.engineTab == null || restoreCover === t || categoryLocked(t.category)) return
+        val generation = t.sessionGeneration
         engineView?.capture { b ->
-            if (b == null) return@capture
+            if (b == null || t !== current || generation != t.sessionGeneration || categoryLocked(t.category)) return@capture
             t.thumb = Bitmap.createScaledBitmap(b, maxOf(1, b.width / 3), maxOf(1, b.height / 3), true)
             store.saveThumb(t)
         }
-    }
-
-    internal fun captureSoon(t: Tab, delayMs: Long, onlyWhenLoaded: Boolean) {
-        if (t !== current) return
-        main.postDelayed({ if (t === current && !(onlyWhenLoaded && t.loading)) captureThumb(t) }, delayMs)
     }
 
     // A page that brings its process down again within a minute is not reloaded by itself, or it would loop; the tab
@@ -467,20 +435,16 @@ class Browser(val activity: MainActivity, val engine: Engine) {
 
     fun onStop() {
         if (prefs.bool("closeIncognito", false)) tabs.filter { it.incognito }.forEach(::closeTab)
-        Uploads.wipe(activity)
+        vaultAccess.stopUploads()
+        closeLockedCategories()
         if (locks.left()) lockKeys()
     }
 
     val incognitoLocked: Boolean get() = locks.incognitoLocked
 
-    fun categoryLocked(id: String?): Boolean = locks.categoryLocked(id)
+    fun categoryLocked(id: CategoryId?): Boolean = locks.categoryLocked(id)
 
     fun tabLocked(t: Tab): Boolean = locks.tabLocked(t.incognito, t.category)
-
-    fun unlockCategory(c: TabCategory) {
-        if (!categoryLocked(c.id)) return
-        Auth.require(activity, T.categoryUnlockReason(name = c.name), { unlockedCategories += c.id }, {})
-    }
 
     fun unlockIncognito(then: () -> Unit = {}, cancelled: () -> Unit = {}) {
         if (!incognitoLocked) return then()
@@ -493,7 +457,7 @@ class Browser(val activity: MainActivity, val engine: Engine) {
     // A pin opens in its category: the blank tab showing the pin takes the category, otherwise a new tab is opened in it.
     fun openPin(url: String, category: String?, newTab: Boolean) {
         val t = current
-        val c = category?.takeIf { categories.byId(it) != null }
+        val c = CategoryId.parse(category)?.takeIf { categories.byId(it) != null }
         if (!newTab && t != null && !t.incognito && Urls.isBlank(t.url)) {
             t.category = c
             ensureSession(t).load(url)
@@ -503,12 +467,6 @@ class Browser(val activity: MainActivity, val engine: Engine) {
             openTab(url, false, null, true, c)
             urlFocused = false
         }
-    }
-
-    fun moveToCategory(t: Tab, category: String?) {
-        if (t.incognito) return
-        t.category = category
-        scheduleSave()
     }
 
     // The page of the current tab in a new tab of another container (null: of none).
@@ -523,18 +481,21 @@ class Browser(val activity: MainActivity, val engine: Engine) {
         categories.list.filter { it.container == c.id }.forEach { it.container = null }
         categories.save()
         containers.delete(c)
-        engine.storage.clearContainer(c.id) {}
+        engine.storage.clearContainer(c.id.value) {}
     }
 
     fun deleteCategory(c: TabCategory) {
         tabs.filter { it.category == c.id }.forEach { it.category = null }
         categories.delete(c)
-        if (switcherPage == c.id) switcherPage = Categories.ALL
+        ntp.release(c.id.value)
+        closedTabs.forget(c.id.value)
+        store.forget(c.id.value)
+        if (switcherPage == TabsPage.Of(c.id)) switcherPage = TabsPage.Unsorted
         scheduleSave()
         activity.lifecycleScope.launch {
             db.io {
-                clearPinCategory(c.id)
                 eraseHistory(listOf(c.id))
+                categoryKeys.forget(c.id.value)
             }
             ntpRevision++
         }
@@ -585,7 +546,7 @@ class Browser(val activity: MainActivity, val engine: Engine) {
             is IntentRoute.Open -> {
                 if (r.view) overlay = Overlay.NONE
                 val t = current
-                if (r.view && prefs.int("external", 0) == 1 && t != null && !t.incognito) ensureSession(t).load(r.url)
+                if (r.view && prefs.int("external", 0) == 1 && t != null && !t.incognito && !tabLocked(t)) ensureSession(t).load(r.url)
                 else openTab(r.url, false, null, true)
             }
             IntentRoute.NewTab -> newTabAndFocus(false)
@@ -616,23 +577,21 @@ class Browser(val activity: MainActivity, val engine: Engine) {
     fun closeOverlay() {
         if (overlay == Overlay.SWITCHER && current == null) newTabAndFocus(false)
         overlay = Overlay.NONE
+        resumeLockedCategory()
     }
 
-    fun showSwitcher() {
+    fun showSwitcher(asked: Boolean = false) {
+        if (!asked && !ring.unlocked) return askPassword(T.keysUnlock, { showSwitcher(true) }, { showSwitcher(true) })
         captureThumb(current)
         main.postDelayed({
             val c = current
-            switcherPage = when {
-                c?.incognito == true -> Categories.INCOGNITO
-                c?.category != null && categories.byId(c.category) != null -> c.category!!
-                else -> Categories.ALL
-            }
+            switcherPage = TabsPage.forTab(c?.incognito == true, c?.category?.takeIf { categories.byId(it) != null })
             overlay = Overlay.SWITCHER
             setToolbarHidden(0f)
         }, 60)
     }
 
-    fun showSettings(site: String? = null, category: String? = null) {
+    fun showSettings(site: String? = null, category: TabsPage? = null) {
         settingsSite = site
         settingsCategory = category
         settingsOpenCount++
@@ -642,14 +601,8 @@ class Browser(val activity: MainActivity, val engine: Engine) {
 
     fun showLibrary(kind: LibraryKind) {
         libraryKind = kind
-        if (kind == LibraryKind.HISTORY) historyScope = current?.takeIf { !it.incognito }?.category ?: Categories.ALL
+        if (kind == LibraryKind.HISTORY || kind == LibraryKind.CLOSED) historyScope = current?.takeIf { !it.incognito }?.category
         overlay = Overlay.LIBRARY
-        setToolbarHidden(0f)
-    }
-
-    fun showVault() {
-        vaultAccess.relock()
-        overlay = Overlay.VAULT
         setToolbarHidden(0f)
     }
 
@@ -666,16 +619,7 @@ class Browser(val activity: MainActivity, val engine: Engine) {
     fun onScroll(t: Tab, y: Int) {
         if (t !== current) return
         pageScrollY = y
-        if (urlFocused) return
-        if (lastScrollY < 0) {
-            lastScrollY = y
-            return
-        }
-        val dy = y - lastScrollY
-        lastScrollY = y
-        if (!prefs.bool("toolbarHide", true)) return
-        val byScroll = toolbarMotion.onScrolled(dy.toFloat())
-        if (y <= 0) moveToolbar(0f) else if (byScroll) moveToolbar(hidden + dy)
+        if (!urlFocused) toolbarMotion.onPageScroll(y)
     }
 
     fun dismissLoginOffer() {

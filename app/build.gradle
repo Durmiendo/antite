@@ -23,6 +23,7 @@ android {
         def publisherKey = rootProject.file('keys/publisher.pub.pem').readLines().findAll { !it.startsWith('-----') }.join('')
         buildConfigField 'String', 'PUBLISHER_KEY', "\"$publisherKey\""
         buildConfigField 'String', 'ENGINE_INDEX_URL', "\"$engineIndexUrl\""
+        buildConfigField 'boolean', 'TAB_TIMING', 'false'
     }
 
     // JVM tests encrypt too: through the host build of the native key core, as in :keyring.
@@ -80,6 +81,7 @@ android {
             initWith release
             signingConfig signingConfigs.debug
             matchingFallbacks = ['release']
+            buildConfigField 'boolean', 'TAB_TIMING', 'true'
         }
     }
 

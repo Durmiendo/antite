@@ -21,7 +21,7 @@
         android:appComponentFactory="dev.antite.browser.engine.ShellFactory"
         tools:replace="android:appComponentFactory"
         android:label="Antite"
-        android:icon="@android:drawable/ic_menu_compass"
+        android:icon="@drawable/antite_icon"
         android:allowBackup="false"
         android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@android:style/Theme.Material.NoActionBar">
@@ -59,6 +59,11 @@
                 <data android:mimeType="application/*" />
             </intent-filter>
         </activity-alias>
+        <provider
+            android:name=".data.VaultShare"
+            android:authorities="${applicationId}.vaultshare"
+            android:exported="false"
+            android:grantUriPermissions="true" />
         <activity
             android:name=".engine.EngineSetupActivity"
             android:exported="false" />

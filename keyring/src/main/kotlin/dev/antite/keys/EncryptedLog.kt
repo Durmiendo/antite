@@ -13,9 +13,8 @@ import java.security.MessageDigest
 //   header: "ANTLOG01", version, log id (16), slot 0, slot 1, padding to HEADER
 //   slot:   length 1, box(seq 8, count 8, last hash 32), aad = log id + slot number
 //   record: length 4, box(record), aad = log id + number 8 + previous hash
-class EncryptedLog(private val disk: Disk, private val file: File, key: ByteArray, private val cipher: () -> Cipher256) {
-    // Its own copy: the caller may wipe its key, and close() wipes this one.
-    private val key = key.copyOf()
+// The key is the caller's: the log uses it and never closes it.
+class EncryptedLog(private val disk: Disk, private val file: File, private val key: CoreKey, private val cipher: () -> Cipher256) {
 
     class DamagedException(message: String) : IOException(message)
 
@@ -38,6 +37,10 @@ class EncryptedLog(private val disk: Disk, private val file: File, key: ByteArra
     private var lastHash = NO_HASH
     private var end = HEADER.toLong()
     private var opened = false
+    private var seen = HashSet<Cipher256>()
+
+    // The ciphers of the records read and appended since: what rewrite() would seal again.
+    val ciphers: Set<Cipher256> get() = seen
 
     // Every record in order. A missing file reads as an empty log.
     fun read(): List<ByteArray> {
@@ -74,6 +77,7 @@ class EncryptedLog(private val disk: Disk, private val file: File, key: ByteArra
                     break
                 }
                 out += plain
+                seen += Ciphers.boxCipher(boxed)
                 prev = sha256(boxed)
                 pos += 4 + len
                 n++
@@ -97,7 +101,9 @@ class EncryptedLog(private val disk: Disk, private val file: File, key: ByteArra
         if (records.isEmpty()) return
         disk.open(file, Disk.Open.WRITE).use { f ->
             for (r in records) {
-                val boxed = Ciphers.box(cipher(), key, r, aad(count, lastHash))
+                val c = cipher()
+                val boxed = Ciphers.box(c, key, r, aad(count, lastHash))
+                seen += c
                 f.write(end, ByteBuffer.allocate(4 + boxed.size).putInt(boxed.size).put(boxed).array())
                 end += 4 + boxed.size
                 count++
@@ -108,8 +114,6 @@ class EncryptedLog(private val disk: Disk, private val file: File, key: ByteArra
         }
     }
 
-    fun close() = key.fill(0)
-
     // The log written again with only these records, under a new id: aside first, then renamed over the old one.
     fun rewrite(records: List<ByteArray>) {
         val tmp = File(file.path + ".new")
@@ -117,13 +121,13 @@ class EncryptedLog(private val disk: Disk, private val file: File, key: ByteArra
         disk.delete(tmp)
         next.read()
         next.appendAll(records)
-        next.close()
         disk.renameDurably(tmp, file)
         logId = next.logId
         seq = next.seq
         count = next.count
         lastHash = next.lastHash
         end = next.end
+        seen = next.seen
         opened = true
     }
 
@@ -148,14 +152,20 @@ class EncryptedLog(private val disk: Disk, private val file: File, key: ByteArra
 
     private fun slotAad(i: Int) = logId + byteArrayOf(i.toByte())
 
-    private fun slot(head: ByteArray, i: Int): Triple<Long, Long, ByteArray>? = runCatching {
+    // A slot that does not open is a torn write of it or a damaged head: the other slot decides.
+    private fun slot(head: ByteArray, i: Int): Triple<Long, Long, ByteArray>? {
         val at = 25 + i * SLOT
         val len = head[at].toInt() and 0xff
-        require(len in 1 until SLOT)
-        val plain = Ciphers.unbox(key, head.copyOfRange(at + 1, at + 1 + len), slotAad(i))
+        if (len !in 1 until SLOT) return null
+        val plain = try {
+            Ciphers.unbox(key, head.copyOfRange(at + 1, at + 1 + len), slotAad(i))
+        } catch (e: IOException) {
+            return null
+        }
+        if (plain.size < 48) return null
         val b = ByteBuffer.wrap(plain)
-        Triple(b.long, b.long, ByteArray(32).also { b.get(it) })
-    }.getOrNull()
+        return Triple(b.long, b.long, ByteArray(32).also { b.get(it) })
+    }
 
     private fun writeSlot(f: Disk.Handle) {
         seq++
