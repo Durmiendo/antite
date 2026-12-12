@@ -57,7 +57,7 @@ class KeyRing(
     private val stagedPassword get() = File(dir, "password.mode.json")
     private val commitFile get() = File(dir, "mode.commit")
 
-    private fun alias(domain: KeyDomain, gen: Int) = "$prefix-$domain-$gen"
+    private fun alias(domain: KeyDomain, gen: Int) = deviceKeyAlias(prefix, domain, gen)
 
     private fun write(f: File, o: JSONObject) = disk.replace(f, o.toString().toByteArray())
     private fun read(f: File) = JSONObject(String(disk.readAll(f)))

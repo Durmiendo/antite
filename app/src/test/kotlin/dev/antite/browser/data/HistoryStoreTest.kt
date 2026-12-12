@@ -100,7 +100,7 @@ class HistoryStoreTest {
         val s = store()
         s.visit(work, "https://a.example/", null)
         s.visit(null, "https://a.example/", null)
-        val workEntry = s.list(listOf<CategoryId?>(work, null), null, 10).first { it.extra == "work" }
+        val workEntry = s.list(listOf<CategoryId?>(work, null), null, 10).first { it.category == work }
         s.delete(workEntry)
         assertFalse(s.visited(work, listOf("https://a.example/")).single())
         assertTrue(s.visited(null, listOf("https://a.example/")).single())

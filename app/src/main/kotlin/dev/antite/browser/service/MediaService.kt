@@ -15,15 +15,26 @@ import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.IBinder
 import dev.antite.browser.MainActivity
+import dev.antite.browser.data.TabId
 import dev.antite.browser.l10n.T
 import dev.antite.engine.MediaController
 import dev.antite.engine.MediaEvent
 
 class MediaPlayback(private val context: Context) {
-    fun onEvent(event: MediaEvent, tabTitle: String, tabHost: String, icon: Bitmap?, onFirstPlay: () -> Unit) {
+    private var owner: TabId? = null
+
+    fun closeTab(tab: TabId) {
+        if (owner == tab) {
+            owner = null
+            MediaService.stop(context)
+        }
+    }
+
+    fun onEvent(event: MediaEvent, tab: TabId, tabTitle: String, tabHost: String, icon: Bitmap?, onFirstPlay: () -> Unit) {
         val s = MediaService.Companion
         when (event) {
             is MediaEvent.Activated -> {
+                owner = tab
                 s.controller = event.controller
                 s.title = tabTitle
                 s.artist = tabHost
@@ -40,6 +51,7 @@ class MediaPlayback(private val context: Context) {
                 MediaService.update(context)
             }
             is MediaEvent.Playing -> {
+                owner = tab
                 s.controller = event.controller
                 s.playing = true
                 onFirstPlay()

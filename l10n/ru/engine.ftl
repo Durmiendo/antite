@@ -55,3 +55,4 @@ setup-next = Далее
 setup-start = Начать
 setup-wait-engine = Ждём движок…
 setup-engine-ready = Движок готов
+engine-source-antite-beta = Antite Beta

@@ -12,3 +12,6 @@ library-clear-history = Delete all browsing history?
 library-clear-downloads = Clear the download list? The files stay in the Download folder.
 library-search = Search
 library-closed-at = { $host } · closed { $ago }
+library-history-unreadable = Could not read history for “{ $name }”.
+library-closed-unreadable = Could not read recently closed tabs for “{ $name }”.
+library-change-failed = Could not save the changes to the library.

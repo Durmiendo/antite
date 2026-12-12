@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import java.io.FileNotFoundException
+import java.io.IOException
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 
@@ -23,15 +24,17 @@ import java.util.concurrent.ConcurrentHashMap
 // Each link carries a random token of its own and dies when the storage locks, so it cannot be kept and used later.
 class VaultShare : ContentProvider() {
     companion object {
-        private val links = ConcurrentHashMap<String, VaultFileId>()
+        private val links = ConcurrentHashMap<Uri, VaultFileId>()
+        private val writers = mutableSetOf<ParcelFileDescriptor>()
         private val random = SecureRandom()
 
         private fun authority(context: Context) = "${context.packageName}.vaultshare"
 
         fun uris(context: Context, items: List<MediaVault.Item>): List<Uri> = items.map { item ->
             val token = ByteArray(16).also(random::nextBytes).joinToString("") { "%02x".format(it) }
-            links[token] = item.id
-            Uri.Builder().scheme("content").authority(authority(context)).appendPath(token).appendPath(item.name).build()
+            val uri = Uri.Builder().scheme("content").authority(authority(context)).appendPath(token).appendPath(item.name).build()
+            synchronized(links) { links[uri] = item.id }
+            uri
         }
 
         // The chooser with read access to exactly these files.
@@ -48,17 +51,23 @@ class VaultShare : ContentProvider() {
         }
 
         fun revokeAll(context: Context) {
-            for (token in links.keys) {
-                catching { context.revokeUriPermission(Uri.parse("content://${authority(context)}/$token"), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            val revoked = synchronized(links) {
+                val old = links.keys.toList()
+                links.clear()
+                for (writer in writers) catching { writer.closeWithError("storage locked") }
+                writers.clear()
+                old
             }
-            links.clear()
+            for (uri in revoked) {
+                catching { context.revokeUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            }
         }
     }
 
     private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private fun item(uri: Uri): MediaVault.Item {
-        val id = uri.pathSegments.firstOrNull()?.let(links::get) ?: throw FileNotFoundException("no such link")
+        val id = links[uri] ?: throw FileNotFoundException("no such link")
         return MediaVault.get(context!!).items.firstOrNull { it.id == id } ?: throw FileNotFoundException("the storage is locked")
     }
 
@@ -77,14 +86,22 @@ class VaultShare : ContentProvider() {
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
         if (mode != "r") throw SecurityException("read only")
         val vault = MediaVault.get(context!!)
-        val i = item(uri)
-        val (read, write) = ParcelFileDescriptor.createReliablePipe()
+        val (i, read, write) = synchronized(links) {
+            val item = item(uri)
+            val (read, write) = ParcelFileDescriptor.createReliablePipe()
+            writers.add(write)
+            Triple(item, read, write)
+        }
         io.launch {
             try {
-                vault.reader(i).stream().use { input -> ParcelFileDescriptor.AutoCloseOutputStream(write).use { input.copyTo(it) } }
-            } catch (e: Exception) {
+                if (!synchronized(links) { write in writers }) return@launch
+                vault.reader(i).stream().use { input -> input.copyTo(ParcelFileDescriptor.AutoCloseOutputStream(write)) }
+            } catch (e: IOException) {
                 Log.w("Antite", "vault share of ${i.id} cut short", e)
-                catching { write.closeWithError(e.message ?: "read failed") }
+                catching { write.closeWithError("read failed") }
+            } finally {
+                synchronized(links) { writers.remove(write) }
+                catching { write.close() }
             }
         }
         return read

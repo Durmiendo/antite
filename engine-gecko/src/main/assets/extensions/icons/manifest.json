@@ -1,9 +1,15 @@
 {
   "manifest_version": 2,
   "name": "Antite icons",
-  "version": "1.0",
+  "version": "1.7",
   "browser_specific_settings": {"gecko": {"id": "icons@antite.dev"}},
   "permissions": ["nativeMessaging", "nativeMessagingFromContent", "geckoViewAddons"],
+  "experiment_apis": {
+    "antiteImages": {
+      "schema": "images-api.json",
+      "parent": {"script": "images-api.js", "paths": [["antiteImages"]], "scopes": ["addon_parent"], "events": ["startup"]}
+    }
+  },
   "content_scripts": [{
     "matches": ["http://*/*", "https://*/*"],
     "js": ["icons.js"],

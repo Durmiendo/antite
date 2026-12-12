@@ -5,7 +5,6 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -13,12 +12,11 @@ import android.net.Uri
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.provider.MediaStore
 import android.text.format.Formatter
 import android.util.Log
 import androidx.compose.runtime.mutableStateMapOf
 import dev.antite.browser.R
-import dev.antite.browser.data.Db
+import dev.antite.browser.data.CategoryId
 import dev.antite.browser.l10n.T
 import dev.antite.browser.lang.catching
 import java.io.InputStream
@@ -37,9 +35,15 @@ class DownloadService : Service() {
         val target: Uri?,
         val body: InputStream?,
         val work: ((Task) -> Unit)? = null,
+        val category: CategoryId? = null,
+        val relativePath: String? = null,
+        val expectedLength: Long = total,
     ) {
         @Volatile
         var cancelled = false
+
+        @Volatile
+        var confidential = false
 
         @Volatile
         var done = 0L
@@ -80,12 +84,14 @@ class DownloadService : Service() {
 
         // Share of bytes received, -1 when the size is unknown; Compose state, written on the main thread.
         val progress = mutableStateMapOf<Long, Float>()
+        internal val indexFailures = mutableStateMapOf<Long, String>()
+        private val indexFailureOrder = ArrayDeque<Long>()
         var onFinished: (Long) -> Unit = {}
 
         private val nextJob = java.util.concurrent.atomic.AtomicLong(-1)
 
-        fun job(name: String, work: (Task) -> Unit) =
-            Task(nextJob.getAndDecrement(), name, "application/octet-stream", -1, null, null, work)
+        fun job(name: String, body: InputStream? = null, category: CategoryId? = null, work: (Task) -> Unit) =
+            Task(nextJob.getAndDecrement(), name, "application/octet-stream", -1, null, body, work, category)
 
         // For callers that may not start a foreground service (a background job): the same notifications, this thread.
         fun runHere(context: Context, task: Task): String {
@@ -95,7 +101,7 @@ class DownloadService : Service() {
             return r.first
         }
 
-        private val waiting = mutableListOf<Long>()
+        private val waiting = mutableMapOf<Long, Context>()
 
         fun enqueue(context: Context, task: Task) {
             tasks[task.id] = task
@@ -109,18 +115,43 @@ class DownloadService : Service() {
             try {
                 context.startForegroundService(Intent(context, DownloadService::class.java).setAction(ACTION_START).putExtra(EXTRA_ID, id))
             } catch (e: IllegalStateException) {
-                synchronized(waiting) { waiting += id }
+                synchronized(waiting) { waiting[id] = context.applicationContext }
             }
         }
 
         fun startWaiting(context: Context) {
-            val ids = synchronized(waiting) { waiting.toList().also { waiting.clear() } }
+            val ids = synchronized(waiting) { waiting.keys.toList().also { waiting.clear() } }
             ids.forEach { start(context, it) }
         }
 
         fun cancel(id: Long) {
-            tasks[id]?.cancelled = true
+            val task = tasks[id] ?: return
+            task.cancelled = true
+            val context = synchronized(waiting) { waiting.remove(id) }
+            closer.execute {
+                catching { task.body?.close() }
+                if (context != null) {
+                    Runner(context).run(task)
+                    tasks.remove(id)
+                }
+            }
         }
+
+        fun finishWithin(ids: List<Long>, millis: Long) {
+            main.postDelayed({ ids.forEach(::cancel) }, millis)
+        }
+
+        private val closer = Executors.newCachedThreadPool()
+
+        fun conceal(context: Context, category: CategoryId): List<Long> = tasks.values.filter { it.category == category }.map { task ->
+            synchronized(task) {
+                task.confidential = true
+                (service?.runner ?: Runner(context)).conceal(task, service?.foreground == task.id)
+            }
+            task.id
+        }
+
+        private var service: DownloadService? = null
 
         fun isActive(id: Long) = tasks.containsKey(id)
 
@@ -139,6 +170,12 @@ class DownloadService : Service() {
     override fun onCreate() {
         super.onCreate()
         runner = Runner(this)
+        service = this
+    }
+
+    override fun onDestroy() {
+        if (service === this) service = null
+        super.onDestroy()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -199,6 +236,9 @@ class DownloadService : Service() {
         private fun mb(bytes: Long) = Formatter.formatShortFileSize(context, bytes)
 
         fun progressNotification(t: Task): Notification {
+            if (t.confidential) return Notification.Builder(context, CHANNEL)
+                .setSmallIcon(android.R.drawable.stat_sys_download).setContentTitle(T.downloadsChannel)
+                .setOngoing(true).setOnlyAlertOnce(true).build()
             val cancel = PendingIntent.getService(context, notificationId(t.id),
                 Intent(context, DownloadService::class.java).setAction(ACTION_CANCEL).putExtra(EXTRA_ID, t.id), PendingIntent.FLAG_IMMUTABLE)
             val known = t.total > 0
@@ -235,11 +275,11 @@ class DownloadService : Service() {
         }
 
         fun resultNotification(t: Task, status: String, uri: Uri?) {
-            if (status == CANCELLED) return nm.cancel(notificationId(t.id))
+            if (status == CANCELLED || t.confidential) return nm.cancel(notificationId(t.id))
             val b = Notification.Builder(context, CHANNEL)
                 .setSmallIcon(if (status == DONE) android.R.drawable.stat_sys_download_done else android.R.drawable.stat_notify_error)
                 .setContentTitle(if (status == DONE) T.downloadStatusDone else T.downloadFailed)
-                .setContentText(t.name)
+                .setContentText(if (status == FAILED) DownloadOutput.message(t.error) else t.name)
                 .setAutoCancel(true)
             if (status == DONE && uri != null) {
                 val open = Intent(Intent.ACTION_VIEW).setDataAndType(uri, t.mime)
@@ -247,6 +287,14 @@ class DownloadService : Service() {
                 b.setContentIntent(PendingIntent.getActivity(context, notificationId(t.id), open, PendingIntent.FLAG_IMMUTABLE))
             }
             notify(notificationId(t.id), b.build())
+        }
+
+        fun conceal(t: Task, foreground: Boolean) {
+            if (foreground) notify(notificationId(t.id), progressNotification(t)) else nm.cancel(notificationId(t.id))
+        }
+
+        private fun showProgress(t: Task) = synchronized(t) {
+            if (!t.confidential) notify(notificationId(t.id), progressNotification(t))
         }
 
         private fun notify(id: Int, n: Notification) {
@@ -269,34 +317,21 @@ class DownloadService : Service() {
                     t.speed = if (t.speed == 0.0) current else t.speed * 0.7 + current * 0.3
                     last = now
                     lastDone = t.done
-                    notify(notificationId(t.id), progressNotification(t))
+                    showProgress(t)
                     val share = if (t.total > 0) (t.done.toFloat() / t.total).coerceAtMost(1f) else -1f
                     main.post { if (progress.containsKey(t.id)) progress[t.id] = share }
                 }
             }
-            notify(notificationId(t.id), progressNotification(t))
-            var error: Throwable? = null
-            var target: Uri? = null
-            val status = try {
-                val work = t.work
-                if (work != null) work(t) else target = copy(t)
-                if (t.cancelled) CANCELLED else DONE
-            } catch (e: Exception) {
-                Log.w("Antite", "download failed: ${t.name}", e)
-                error = e
-                t.error = e
-                catching { t.body?.close() }
-                if (t.cancelled) CANCELLED else FAILED
-            }
-            val cr = context.contentResolver
-            if (t.work == null && t.target == null && target != null) {
-                if (status == DONE) cr.update(target, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
-                else cr.delete(target, null, null)
-            }
-            val uri = if (status == DONE) (target ?: t.target) else null
-            if (t.id >= 0) Db.get(context).finishDownload(t.id, uri?.toString(), status, t.done)
+            showProgress(t)
+            val (status, uri, error) = DownloadOutput(context).finish(t)
+            t.error = error
             main.post {
                 progress.remove(t.id)
+                if (t.id >= 0 && DownloadOutput.code(error) == DownloadOutput.Stage.INDEX.name) {
+                    indexFailures[t.id] = DownloadOutput.Stage.INDEX.name
+                    indexFailureOrder.addLast(t.id)
+                    if (indexFailureOrder.size > 1000) indexFailures.remove(indexFailureOrder.removeFirst())
+                }
                 t.onDone(status, error)
                 if (t.id >= 0) onFinished(t.id)
             }
@@ -304,33 +339,5 @@ class DownloadService : Service() {
             return status to uri
         }
 
-        private fun copy(t: Task): Uri {
-            val cr = context.contentResolver
-            val target = t.target ?: cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, t.name)
-                put(MediaStore.Downloads.MIME_TYPE, t.mime)
-                put(MediaStore.Downloads.IS_PENDING, 1)
-            }) ?: throw java.io.IOException("cannot create ${t.name}")
-            try {
-                t.body!!.use { input ->
-                    cr.openOutputStream(target)!!.use { out ->
-                        val buf = ByteArray(64 * 1024)
-                        var done = 0L
-                        while (!t.cancelled) {
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            out.write(buf, 0, n)
-                            done += n
-                            t.done = done
-                            t.tick()
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                if (t.target == null) cr.delete(target, null, null)
-                throw e
-            }
-            return target
-        }
     }
 }

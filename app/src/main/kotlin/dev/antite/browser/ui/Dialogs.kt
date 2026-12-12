@@ -72,19 +72,18 @@ import java.time.format.DateTimeParseException
 
 @Composable
 fun DialogHost(b: Browser) {
-    val d = b.dialogs.firstOrNull() ?: return
-    val close: () -> Unit = {
-        b.dialogs.remove(d)
-        d.onDismiss()
-    }
+    val queued = b.dialogs.firstOrNull() ?: return
+    val d = if (queued is UiDialog.Scoped && queued.accessible()) queued.dialog else queued
+    fun close() { if (b.dialogs.remove(queued)) queued.onDismiss() }
     when (d) {
-        is UiDialog.Message -> MessageDialog(d.title, d.message, d.icon, d.buttons, d.stacked, close)
-        is UiDialog.Items -> ItemsDialog(d.title, d.items, close)
-        is UiDialog.Checks -> ChecksDialog(d, close)
-        is UiDialog.VaultFiles -> if (b.vaultAccess.open) VaultFilesDialog(b.mediaVault, d, close) else LaunchedEffect(d) { close() }
-        is UiDialog.Form -> FormDialog(d.title, d.message, d.fields, d.confirm, { d.onConfirm(it) }, close)
-        is UiDialog.Engine -> EnginePromptDialog(d.prompt) { b.dialogs.remove(d) }
-        is UiDialog.Password -> PasswordDialog(d, close)
+        is UiDialog.Message -> MessageDialog(d.title, d.message, d.icon, d.buttons, d.stacked, ::close)
+        is UiDialog.Items -> ItemsDialog(d.title, d.items, ::close)
+        is UiDialog.Checks -> ChecksDialog(d, ::close)
+        is UiDialog.VaultFiles -> if (b.vaultAccess.open) VaultFilesDialog(b.mediaVault, d, ::close) else LaunchedEffect(d) { close() }
+        is UiDialog.Form -> FormDialog(d.title, d.message, d.fields, d.confirm, { d.onConfirm(it) }, ::close)
+        is UiDialog.Engine -> EnginePromptDialog(d.prompt) { b.dialogs.remove(queued) }
+        is UiDialog.Password -> PasswordDialog(d, ::close)
+        is UiDialog.Scoped -> LaunchedEffect(queued) { close() }
     }
 }
 @Composable

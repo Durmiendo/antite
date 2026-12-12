@@ -1,5 +1,7 @@
 package dev.antite.browser.data
 
+import dev.antite.browser.TabTiming
+
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -107,9 +109,13 @@ object Secure {
             val iv = ByteArray(input.get().toInt()).also { input.get(it) }
             val body = ByteArray(input.remaining()).also { input.get(it) }
             val c = Cipher.getInstance("AES/GCM/NoPadding")
-            c.init(Cipher.DECRYPT_MODE, key(alias, false), GCMParameterSpec(128, iv))
-            return c.doFinal(body)
+            return TabTiming.stage("keystore") {
+                c.init(Cipher.DECRYPT_MODE, key(alias, false), GCMParameterSpec(128, iv))
+                c.doFinal(body)
+            }
         }
+
+        fun contains(alias: String): Boolean = store().containsAlias(alias)
 
         override fun destroy(alias: String) = store().deleteEntry(alias)
     }
@@ -127,9 +133,11 @@ object Secure {
         override fun open(box: ByteArray) = Keystore.unwrap(ALIAS, box)
     }
 
+    fun categoryKeyPrefix(name: String) = "antite-category-$name"
+
     // The ring of a locked category: its one data key under the device unlock, a password of its own, or both.
     fun categoryRing(context: Context, name: String, dir: File) = KeyRing(disk(context), dir, AuthKeystore, Argon2,
-        prefix = "antite-category-$name", cipher = { cipher(context) }, domains = listOf(CategoryKeys.DATA), first = listOf(CategoryKeys.DATA))
+        prefix = categoryKeyPrefix(name), cipher = { cipher(context) }, domains = listOf(CategoryKeys.DATA), first = listOf(CategoryKeys.DATA))
 
     // The derived key goes straight into the key core; the password is copied into guarded memory there and wiped.
     object Argon2 : KeyRing.Kdf {

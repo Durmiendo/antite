@@ -59,18 +59,44 @@ class SealedPagesTest {
     }
 
     @Test
-    fun pinsKeepOneOrderAcrossCategories() {
+    fun clearingAllClosedTabsIncludesLockedCategories() {
+        val closed = ClosedTabs(files())
+        closed.add(work, "https://work.example/", "Work", null)
+        closed.close()
+        locked += "work"
+        closed.clearAll()
+        locked.clear()
+        assertTrue(ClosedTabs(files()).list(listOf(work), null).isEmpty())
+    }
+
+    @Test
+    fun closedTabsAndPinsKeepDistinctIdsWithTheSameClockAfterRestart() {
+        ClosedTabs(files()) { 1000 }.add(work, "https://example.com/", null, null)
+        val closed = ClosedTabs(files()) { 1000 }
+        closed.add(work, "https://example.org/", null, null)
+        assertEquals(2, closed.list(listOf(work), null).map { it.id }.toSet().size)
+
+        NtpStore(files()) { 1000 }.add("work", "https://example.com/", "First")
+        val pins = NtpStore(files()) { 1000 }
+        pins.add("work", "https://example.org/", "Second")
+        assertEquals(2, pins.pins(listOf("work")).map { it.id }.toSet().size)
+    }
+
+    @Test
+    fun eachCategoryHasItsOwnPinsAndOrder() {
         val names = listOf(HistoryStore.NONE, "work")
         val s = NtpStore(files()) { clock++ }
-        s.add(names, "https://a.example/", "A")
-        s.add(names, "https://b.example/", "B")
-        val b = s.pins(names)[1]
-        assertTrue(s.setCategory(names, b.id, work))
-        s.move(names, b.id, -1)
+        s.add(HistoryStore.NONE, "https://a.example/", "A")
+        s.add(HistoryStore.NONE, "https://b.example/", "B")
+        s.add("work", "https://work.example/", "Work")
+        val b = s.pins(listOf(HistoryStore.NONE))[1]
+        assertTrue(s.setCategory(listOf(HistoryStore.NONE), b.id, work))
+        s.move(listOf("work"), b.id, -1)
         s.hide("work", "noisy.example")
         assertFalse(onDisk().contains("example"))
         val again = NtpStore(files())
-        assertEquals(listOf("https://b.example/" to "work", "https://a.example/" to null), again.pins(names).map { it.url to it.extra })
+        assertEquals(listOf("https://b.example/", "https://work.example/"), again.pins(listOf("work")).map { it.url })
+        assertEquals(listOf("https://a.example/"), again.pins(listOf(HistoryStore.NONE)).map { it.url })
         assertEquals(setOf("noisy.example"), again.hidden("work"))
         assertTrue(again.hidden(HistoryStore.NONE).isEmpty())
         locked += "work"
@@ -81,7 +107,7 @@ class SealedPagesTest {
     fun aDeletedCategoryHandsItsPinsToNone() {
         val names = listOf(HistoryStore.NONE, "work")
         val s = NtpStore(files()) { clock++ }
-        s.add(names, "https://a.example/", "A")
+        s.add(HistoryStore.NONE, "https://a.example/", "A")
         s.setCategory(names, s.pins(names).single().id, work)
         s.release("work")
         assertEquals(listOf(null), NtpStore(files()).pins(listOf(HistoryStore.NONE)).map { it.extra })

@@ -3,11 +3,15 @@ package dev.antite.browser.data
 import android.provider.OpenableColumns
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import dev.antite.browser.Uploads
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
 import java.io.FileNotFoundException
 import kotlin.random.Random
 
@@ -26,13 +30,22 @@ class VaultShareTest {
     }
 
     @Test
+    fun abandonedUploadCopyIsErased() = runBlocking {
+        val file = File(context.cacheDir, "uploads-vault/test-abandoned/copy.txt")
+        file.parentFile!!.mkdirs()
+        file.writeText("test data")
+        Uploads.wipe(context).join()
+        assertFalse(file.exists())
+    }
+
+    @Test
     fun aSharedFileReadsBackAndDiesWithTheLock() {
         val vault = MediaVault.get(context)
         waitFor("the storage opens") { vault.opened }
-        val data = Random(21).nextBytes(150_000)
+        val data = Random(21).nextBytes(2 * 1024 * 1024)
         val item = vault.reserve("share-test-${System.nanoTime()}.bin", "application/octet-stream", "")
         vault.output(item).use { it.write(data) }
-        vault.receive(item, data.size.toLong())
+        vault.receive(item)
         waitFor("the file joins the storage") { vault.items.any { it.id == item.id } }
         val stored = vault.items.first { it.id == item.id }
         try {
@@ -43,7 +56,18 @@ class VaultShareTest {
                 assertEquals(stored.name, c.getString(c.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)))
                 assertEquals(data.size.toLong(), c.getLong(c.getColumnIndexOrThrow(OpenableColumns.SIZE)))
             }
-            VaultShare.revokeAll(context)
+            context.contentResolver.openFileDescriptor(uri, "r")!!.let { fd ->
+                android.os.ParcelFileDescriptor.AutoCloseInputStream(fd).use { input ->
+                    assertEquals(data[0].toInt() and 0xff, input.read())
+                    VaultShare.revokeAll(context)
+                    val remaining = try {
+                        input.readBytes().size
+                    } catch (e: java.io.IOException) {
+                        0
+                    }
+                    assertTrue("the open link kept sending data after lock", remaining < data.size - 1)
+                }
+            }
             val dead = runCatching { context.contentResolver.openInputStream(uri)!!.use { it.readBytes() } }.exceptionOrNull()
             assertTrue("the link still opens: $dead", dead is FileNotFoundException)
         } finally {

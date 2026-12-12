@@ -8,6 +8,10 @@ import dev.antite.browser.lang.catching
 import dev.antite.browser.transfer.DataTransfer
 
 class AntiteApp : Application() {
+    @Volatile
+    var recoveryFailure: Throwable? = null
+        private set
+
     private val engineResources: String? by lazy {
         val store = Engines.store(this)
         store.active()?.let { store.resources(it).path }
@@ -15,9 +19,20 @@ class AntiteApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        // Before anything opens the keys or the data; the tab processes never touch them.
-        if (getProcessName() == packageName) catching { DataTransfer.recover(this) }.onFailure { Log.e("Antite", "transfer not recovered", it) }
-        L10n.init(this)
+        val process = getProcessName()
+        if (process == packageName) TabTiming.stage("app.recovery") {
+            recoverTransfer()
+        }
+        if (process == packageName || process == "$packageName:transfer") TabTiming.stage("app.locales") {
+            L10n.init(this, useSavedLanguage = recoveryFailure == null)
+        }
+    }
+
+    @Synchronized
+    fun recoverTransfer() {
+        recoveryFailure = catching { DataTransfer.recover(this) }
+            .onFailure { Log.e("Antite", "transfer not recovered", it) }.exceptionOrNull()
+        if (recoveryFailure == null) Uploads.wipe(this)
     }
 
     // Gecko reads omni.ja and built-in extensions from the package resource path.

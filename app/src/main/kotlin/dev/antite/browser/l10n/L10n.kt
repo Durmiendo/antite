@@ -24,8 +24,8 @@ object L10n {
     // Bumped on a language change. format reads it, so Compose redraws every place that showed a string.
     val revision = mutableIntStateOf(0)
 
-    fun init(context: Context) {
-        val chosen = context.getSharedPreferences("antite", Context.MODE_PRIVATE).getString(PREF, "") ?: ""
+    fun init(context: Context, useSavedLanguage: Boolean = true) {
+        val chosen = if (useSavedLanguage) context.getSharedPreferences("antite", Context.MODE_PRIVATE).getString(PREF, "").orEmpty() else ""
         val system = Locale.getDefault().language
         val first = chosen.ifEmpty { if (languages.any { it.first == system }) system else "en" }
         code = first

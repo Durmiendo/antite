@@ -35,4 +35,24 @@ class NextAfterCloseTest {
         assertSame(recent, nextAfterClose(listOf(old, recent), closed, 2))
         assertNull(nextAfterClose(emptyList(), closed, 0))
     }
+
+    @Test
+    fun cancellingCategoryUnlockRespectsTheFallbackPreference() {
+        val available = tab(1, used = 10)
+        val privateTab = tab(2, incognito = true, used = 20)
+        val locked = tab(3, used = 30)
+        val tabs = listOf(available, privateTab, locked)
+        assertSame(available, fallbackTab(tabs, alwaysNew = false) { it !== locked })
+        assertNull(fallbackTab(tabs, alwaysNew = true) { it !== locked })
+        assertNull(fallbackTab(listOf(privateTab, locked), alwaysNew = false) { it !== locked })
+    }
+
+    @Test
+    fun closingATabSkipsALockedOpenerAndLockedNeighbours() {
+        val available = tab(1)
+        val opener = tab(2)
+        val closed = tab(3, parent = 2)
+        val locked = tab(4)
+        assertSame(available, nextAfterClose(listOf(available, opener, locked), closed, 2) { it === available })
+    }
 }

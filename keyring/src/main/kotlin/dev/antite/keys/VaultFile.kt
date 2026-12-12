@@ -177,6 +177,11 @@ object VaultFile {
             return n
         }
 
+        @Synchronized
+        fun verify() {
+            for (index in 0 until chunks) load(index)
+        }
+
         fun stream(): InputStream = object : InputStream() {
             private var pos = 0L
 

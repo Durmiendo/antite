@@ -33,5 +33,5 @@ keys-password-new-warning-short = Forget the password and the data is lost
 keys-locked-start = On entry
 keys-locked-start-password = Ask for the password
 keys-locked-start-last = Last tab
-keys-locked-start-new = New tab in "All"
+keys-locked-start-new = New uncategorized tab
 keys-locked-start-info = What to show until the password is typed. Tabs and their previews are encrypted with the keys of their categories and come after the password. "Last tab" is kept apart under the phone's key, without the password: anyone holding the phone sees it. Tabs of locked categories and incognito are never kept that way.

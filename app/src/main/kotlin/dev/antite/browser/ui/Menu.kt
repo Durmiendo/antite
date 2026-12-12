@@ -63,6 +63,7 @@ import dev.antite.browser.showFind
 import dev.antite.browser.toggleBookmark
 import dev.antite.browser.toggleDark
 import dev.antite.browser.toggleDesktop
+import dev.antite.browser.showVault
 import dev.antite.browser.translate
 
 private sealed interface MenuEntry {

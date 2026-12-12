@@ -1,11 +1,9 @@
 package dev.antite.engine.gecko
 
-import android.net.Uri
 import android.util.Base64
 import dev.antite.engine.AndroidPermissionRequest
 import dev.antite.engine.ContentPermissionRequest
 import dev.antite.engine.ContextInfo
-import dev.antite.engine.DownloadRequest
 import dev.antite.engine.EngineTab
 import dev.antite.engine.LoadError
 import dev.antite.engine.MediaController
@@ -17,8 +15,6 @@ import dev.antite.engine.SecurityInfo
 import dev.antite.engine.TabCallbacks
 import dev.antite.engine.TabOptions
 import dev.antite.engine.TranslationState
-import org.json.JSONArray
-import org.json.JSONObject
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.Autocomplete
 import org.mozilla.geckoview.GeckoResult
@@ -30,7 +26,6 @@ import org.mozilla.geckoview.GeckoSession.PromptDelegate.PromptResponse
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.MediaSession
 import org.mozilla.geckoview.TranslationsController.SessionTranslation
-import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebRequestError
 import org.mozilla.geckoview.WebResponse
 import java.io.InputStream
@@ -44,6 +39,7 @@ internal class GeckoTab(
     open: Boolean,
 ) : EngineTab {
     val session: GeckoSession
+    private val pageMessages = GeckoPageMessages(callbacks, engine.main)
 
     init {
         val b = GeckoSessionSettings.Builder()
@@ -158,25 +154,13 @@ internal class GeckoTab(
     }
 
     override fun close() {
+        pageMessages.close()
         engine.unregister(this)
         session.close()
     }
 
     fun attachIconMessages() {
-        val ext = engine.iconsExtension ?: return
-        if (session.settings.usePrivateMode) return
-        session.webExtensionController.setMessageDelegate(ext, object : WebExtension.MessageDelegate {
-            override fun onMessage(app: String, message: Any, sender: WebExtension.MessageSender): GeckoResult<Any>? {
-                val m = message as? JSONObject ?: return null
-                val page = m.optString("page")
-                if (Uri.parse(page).host == null) return null
-                val th: JSONArray? = m.optJSONArray("theme")
-                val color = if (th == null || th.length() < 3) null
-                else android.graphics.Color.rgb(th.optInt(0), th.optInt(1), th.optInt(2))
-                callbacks.onPageMeta(page, m.optString("icon").ifEmpty { null }, color)
-                return null
-            }
-        }, "antite")
+        engine.iconsExtension?.let { pageMessages.attach(session, it) }
     }
 
     private fun attach() {
@@ -225,9 +209,9 @@ internal class GeckoTab(
                 callbacks.onNavigationState(back, forward)
             }
 
-            override fun onNewSession(s: GeckoSession, uri: String): GeckoResult<GeckoSession> {
-                val child = callbacks.onNewTab(uri) { opts, cb -> GeckoTab(engine, opts, cb, open = false) }
-                return GeckoResult.fromValue((child as GeckoTab).session)
+            override fun onNewSession(s: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
+                if (!callbacks.active()) return null
+                return GeckoResult.fromValue((callbacks.onNewTab(uri) { opts, cb -> GeckoTab(engine, opts, cb, open = false) } as GeckoTab).session)
             }
         }
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
@@ -272,16 +256,12 @@ internal class GeckoTab(
                     el.linkText,
                     el.srcUri,
                     el.type == GeckoSession.ContentDelegate.ContextElement.TYPE_IMAGE,
-                ),
+                ).apply { if (isImage) saveImage = { done -> pageMessages.save(session, srcUrl, done) } },
             )
 
             override fun onExternalResponse(s: GeckoSession, response: WebResponse) {
                 val body = response.body ?: return
-                callbacks.onDownload(
-                    DownloadRequest(response.uri, header(response, "content-disposition"),
-                        header(response, "content-type"), body,
-                        header(response, "content-length")?.trim()?.toLongOrNull() ?: -1),
-                )
+                callbacks.onDownload(responseDownload(response.uri, body) { header(response, it) })
             }
 
             override fun onCrash(s: GeckoSession) = callbacks.onCrash()

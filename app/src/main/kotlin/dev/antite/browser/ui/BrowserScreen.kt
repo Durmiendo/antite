@@ -201,21 +201,22 @@ fun BrowserScreen(b: Browser) {
         // The page under a full-screen page stays drawn until that page covers it, so it does not vanish when the page
         // starts coming in and is there at once when it starts leaving.
         val overlayMotion = updateTransition(b.overlay, label = "overlay")
-        BrowserWindowPrivacy(b, t)
+        BrowserWindowPrivacy(b, t, overlayMotion.currentState, overlayMotion.targetState)
         val covered = overlayMotion.currentState != Overlay.NONE && overlayMotion.targetState != Overlay.NONE
         b.engineView?.let { HideCoveredPage(it, overlayMotion.targetState != Overlay.NONE || (t != null && b.tabLocked(t))) }
         // The picture-in-picture window shows the video alone.
         if (!b.pip) Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.ime.only(WindowInsetsSides.Bottom))) {
             // Under a full-screen page it stays composed but is not placed, so closing that page shows it at once.
-            if (t != null && Urls.isBlank(t.url)) {
-                NewTabPage(b, Modifier.layout { m, c ->
+            val categoryLocked = t != null && !t.incognito && b.categoryLocked(t.category)
+            if (t != null && !t.incognito && !categoryLocked && Urls.isBlank(t.url)) {
+                NewTabPager(b, t, Modifier.layout { m, c ->
                     val placeable = m.measure(c)
                     layout(placeable.width, placeable.height) { if (!covered) placeable.place(0, 0) }
                 }.then(if (covered) Modifier.clearAndSetSemantics {} else Modifier)
                     .padding(top = 56.dp).fillMaxSize().background(p.background))
             }
             // Full-screen pages cover the toolbar, so it must not stay focusable or tappable under them.
-            if (!b.fullscreen && !covered) {
+            if (!b.fullscreen && !covered && !categoryLocked) {
                 Box(Modifier.fillMaxWidth().clipToBounds()) {
                     Toolbar(b, Modifier.offset { IntOffset(0, -b.hidden.toInt()) })
                 }
@@ -227,10 +228,9 @@ fun BrowserScreen(b: Browser) {
                 IncognitoLock(b, Modifier.fillMaxSize().background(p.background)
                     .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }, showTabs = true)
             }
-            val lockedCategory = t?.takeIf { !it.incognito }?.let { b.categories.byId(it.category) }?.takeIf { b.categoryLocked(it.id) }
-            if (lockedCategory != null && !covered) {
-                CategoryLock(b, lockedCategory, Modifier.fillMaxSize().background(p.background)
-                    .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }, showTabs = true)
+            if (categoryLocked && !covered) {
+                Box(Modifier.fillMaxSize().background(p.background)
+                    .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } })
             }
             // The navigation bar is transparent with edge-to-edge; while it is shown the page must not show through it.
             // It stays at the screen bottom under the keyboard: hidden while the keyboard inset was not zero, the page

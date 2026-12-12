@@ -13,64 +13,89 @@ class ClosedTabs(private val files: CategoryFiles, private val now: () -> Long =
 
     class Closed(val id: Long, val url: String, val title: String?, val state: String?, val at: Long, val category: CategoryId?)
 
-    private val lists = HashMap<String, MutableList<Closed>>()
-    private var nextId = 0L
+    private class Document(val items: MutableList<Closed>, val legacyImported: Boolean)
 
-    private fun list(name: String): MutableList<Closed>? = lists[name] ?: files.read(name, KIND)?.let { o ->
-        val a = o.optJSONArray("closed") ?: JSONArray()
+    private val documents = HashMap<String, Document>()
+    private val ids = StoredEntryIds(now)
+
+    private fun document(name: String): Document? = documents[name] ?: files.read(name, KIND)?.let { o ->
+        val a = if (o.has("closed")) o.getJSONArray("closed") else JSONArray()
         val category = CategoryId.parse(name.takeIf { it != HistoryStore.NONE })
-        (0 until a.length()).map { i ->
+        val items = (0 until a.length()).map { i ->
             val c = a.getJSONObject(i)
             Closed(c.getLong("id"), c.getString("url"), c.optString("title").ifEmpty { null },
                 if (c.has("state")) c.getString("state") else null, c.optLong("at"), category)
-        }.toMutableList().also { lists[name] = it }
+        }.toMutableList()
+        val used = items.mapTo(HashSet()) { it.id }
+        val seen = HashSet<Long>()
+        items.replaceAll { row ->
+            if (seen.add(row.id)) row else {
+                val id = ids.next(used)
+                used += id
+                Closed(id, row.url, row.title, row.state, row.at, row.category)
+            }
+        }
+        Document(items, o.optBoolean("legacyImported")).also { documents[name] = it }
     }
 
-    private fun write(name: String) {
-        val l = lists[name] ?: return
+    private fun list(name: String) = document(name)?.items
+
+    private fun write(name: String, doc: Document = documents.getValue(name)): Boolean {
         val a = JSONArray()
-        l.forEach { c ->
+        doc.items.forEach { c ->
             a.put(JSONObject().put("id", c.id).put("url", c.url).put("at", c.at).apply {
                 c.title?.let { put("title", it) }
                 c.state?.let { put("state", it) }
             })
         }
-        files.write(name, KIND, JSONObject().put("closed", a))
-    }
-
-    private fun id(): Long {
-        val t = now()
-        nextId = if (t > nextId) t else nextId + 1
-        return nextId
+        return files.write(name, KIND, JSONObject().put("closed", a).apply {
+            if (doc.legacyImported) put("legacyImported", true)
+        })
     }
 
     @Synchronized
     fun add(category: CategoryId?, url: String, title: String?, state: String?) {
         val name = HistoryStore.nameOf(category)
         val l = list(name) ?: return
-        l.add(0, Closed(id(), url, title, state, now(), category))
+        l.add(0, Closed(ids.next(l.map { it.id }), url, title, state, now(), category))
         while (l.size > KEEP) l.removeAt(l.size - 1)
         write(name)
     }
 
-    // Entries of these categories, newest first; extra is the category's name.
+    // Entries of these categories, newest first.
     @Synchronized
     fun list(categories: Collection<CategoryId?>, filter: String?): List<Entry> =
         categories.map(HistoryStore::nameOf).distinct().flatMap { list(it).orEmpty() }
             .filter { c -> filter.isNullOrEmpty() || c.url.contains(filter, true) || c.title?.contains(filter, true) == true }
             .sortedByDescending { it.at }.take(KEEP)
-            .map { Entry(it.id, it.url, it.title, it.at, HistoryStore.nameOf(it.category)) }
+            .map { Entry(it.id, it.url, it.title, it.at, null, it.category) }
 
     // The closed tab taken off its list, to be opened again.
     @Synchronized
     fun take(id: Long): Closed? {
-        for ((name, l) in lists) {
+        for ((name, doc) in documents) {
+            val l = doc.items
             val c = l.firstOrNull { it.id == id } ?: continue
             l.remove(c)
             write(name)
             return c
         }
         return null
+    }
+
+    @Synchronized
+    fun find(id: Long, category: CategoryId?): Closed? =
+        list(HistoryStore.nameOf(category))?.firstOrNull { it.id == id }
+
+    @Synchronized
+    fun take(id: Long, category: CategoryId?): Closed? {
+        val name = HistoryStore.nameOf(category)
+        val current = document(name) ?: return null
+        val item = current.items.firstOrNull { it.id == id } ?: return null
+        val next = Document(current.items.toMutableList().apply { remove(item) }, current.legacyImported)
+        if (!write(name, next)) throw java.io.IOException("closed tabs category locked")
+        documents[name] = next
+        return item
     }
 
     @Synchronized
@@ -82,23 +107,43 @@ class ClosedTabs(private val files: CategoryFiles, private val now: () -> Long =
         }
     }
 
+    @Synchronized
+    fun clearAll() {
+        documents.clear()
+        files.dropKind(KIND)
+    }
+
     // Tabs closed before this store, from the database: into the tabs outside any category.
     @Synchronized
     fun import(old: List<Entry>): Boolean {
-        val l = list(HistoryStore.NONE) ?: return false
-        old.forEach { e -> l.add(Closed(id(), e.url ?: return@forEach, e.title, e.extra, e.time, null)) }
+        val name = HistoryStore.NONE
+        val doc = document(name) ?: return false
+        if (doc.legacyImported || old.isEmpty()) return true
+        val l = doc.items.toMutableList()
+        val unmatched = doc.items.toMutableList()
+        for (row in old) {
+            val url = row.url ?: continue
+            val title = row.title?.ifEmpty { null }
+            val match = unmatched.indexOfFirst { item ->
+                item.url == url && item.title == title && item.state == row.extra && item.at == row.time
+            }
+            if (match >= 0) unmatched.removeAt(match)
+            else l.add(Closed(ids.next(l.map { it.id }), url, title, row.extra, row.time, null))
+        }
         l.sortByDescending { it.at }
         while (l.size > KEEP) l.removeAt(l.size - 1)
-        write(HistoryStore.NONE)
+        val migrated = Document(l, legacyImported = true)
+        if (!write(name, migrated)) return false
+        documents[name] = migrated
         return true
     }
 
     @Synchronized
     fun forget(name: String) {
-        lists.remove(name)
+        documents.remove(name)
     }
 
     // Read again, with their keys, on the next use.
     @Synchronized
-    fun close() = lists.clear()
+    fun close() = documents.clear()
 }

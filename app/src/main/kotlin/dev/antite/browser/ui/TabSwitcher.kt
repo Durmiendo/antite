@@ -71,6 +71,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.antite.browser.Browser
+import dev.antite.browser.TabTiming
+import dev.antite.browser.loadThumb
 import dev.antite.browser.moveToCategory
 import dev.antite.browser.R
 import dev.antite.browser.Urls
@@ -82,7 +84,6 @@ import sh.calvin.reorderable.rememberReorderableLazyListState
 
 private class SwitcherPage(val page: TabsPage, val label: String, val category: TabCategory?)
 
-// A card dragged out of the grid onto a strip chip moves its tab to that category; "All" takes the category away.
 private class ChipDrop {
     val chips = mutableStateMapOf<TabsPage, Rect>()
     var dragging by mutableStateOf<Tab?>(null)
@@ -92,9 +93,9 @@ private class ChipDrop {
     val target: TabsPage?
         get() {
             val t = dragging ?: return null
-            if (t.incognito || !finger.isSpecified) return null
+            if (!finger.isSpecified) return null
             val page = chips.entries.firstOrNull { it.value.contains(finger) }?.key ?: return null
-            return page.takeIf { it != TabsPage.Incognito && it != (t.category?.let(TabsPage::Of) ?: TabsPage.All) }
+            return page.takeIf { it.acceptsDrop(t.incognito, t.category) }
         }
 
     fun finish(b: Browser) {
@@ -112,12 +113,16 @@ private class ChipDrop {
 @Composable
 fun TabSwitcher(b: Browser, open: Boolean) {
     val p = LocalPalette.current
-    val pages = buildList {
-        add(SwitcherPage(TabsPage.All, T.tabsAll, null))
-        b.categories.list.forEach { add(SwitcherPage(TabsPage.Of(it.id), it.name, it)) }
-        add(SwitcherPage(TabsPage.Incognito, T.tabsIncognito, null))
+    val ordered = TabsPage.ordered(b.categories.list.map { it.id }, b.prefs.bool("tabShowAll", false))
+    val pages = ordered.mapNotNull { page ->
+        when (page) {
+            TabsPage.Unsorted -> SwitcherPage(page, T.tabsUnsorted, null)
+            TabsPage.All -> SwitcherPage(page, T.tabsAll, null)
+            TabsPage.Incognito -> SwitcherPage(page, T.tabsIncognito, null)
+            is TabsPage.Of -> b.categories.byId(page.id)?.let { SwitcherPage(page, it.name, it) }
+        }
     }
-    val keys by rememberUpdatedState(pages.map { it.page })
+    val keys by rememberUpdatedState(ordered)
     val index = keys.indexOf(b.switcherPage).coerceAtLeast(0)
     val pager = rememberPagerState(index) { keys.size }
     // The strip and Browser.switcherPage lead; a swipe that settles on another page reports back.
@@ -131,11 +136,8 @@ fun TabSwitcher(b: Browser, open: Boolean) {
         if (open && b.switcherPage == TabsPage.Incognito && b.incognitoLocked) b.unlockIncognito()
         if (open) b.categories.byId(b.switcherPage.category)?.let(b::unlockCategory)
     }
-    fun count(page: TabsPage): Int? = when (page) {
-        TabsPage.All -> b.tabs.count { !it.incognito && !b.tabLocked(it) }
-        TabsPage.Incognito -> if (b.incognitoLocked) null else b.tabs.count { it.incognito }
-        is TabsPage.Of -> if (b.categoryLocked(page.id)) null else b.tabs.count { !it.incognito && it.category == page.id }
-    }
+    fun shown(page: TabsPage, tab: Tab) = page.shows(tab.incognito, tab.category, b.tabLocked(tab))
+    fun locked(page: TabsPage) = if (page == TabsPage.Incognito) b.incognitoLocked else b.categoryLocked(page.category)
     val drop = remember { ChipDrop() }
     val root = remember { arrayOfNulls<LayoutCoordinates>(1) }
     Column(Modifier.fillMaxSize().background(p.background).onGloballyPositioned { root[0] = it }
@@ -154,7 +156,8 @@ fun TabSwitcher(b: Browser, open: Boolean) {
             LazyRow(Modifier.weight(1f), strip, contentPadding = PaddingValues(horizontal = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 itemsIndexed(pages, key = { _, pg -> pg.page.key }) { i, pg ->
-                    CategoryChip(b, pg, i == index, if (each) count(pg.page) else null, drop, onLongClick = {
+                    val count = if (each && !locked(pg.page)) b.tabs.count { shown(pg.page, it) } else null
+                    CategoryChip(b, pg, i == index, count, drop, onLongClick = {
                         pg.category?.let { categoryMenu(b, it) } ?: b.showSettings(category = pg.page)
                     }) { b.switcherPage = pg.page }
                 }
@@ -171,12 +174,8 @@ fun TabSwitcher(b: Browser, open: Boolean) {
             }
         }
         HorizontalPager(pager, Modifier.fillMaxSize(), key = { keys.getOrNull(it)?.key ?: "" }) { i ->
-            val page = keys.getOrElse(i) { TabsPage.All }
-            val shown = when (page) {
-                TabsPage.All -> b.tabs.filter { !it.incognito && !b.categoryLocked(it.category) }
-                TabsPage.Incognito -> b.tabs.filter { it.incognito }
-                is TabsPage.Of -> b.tabs.filter { !it.incognito && it.category == page.id }
-            }
+            val page = keys.getOrElse(i) { TabsPage.Unsorted }
+            val shown = b.tabs.filter { shown(page, it) }
             val lockedCategory = b.categories.byId(page.category)?.takeIf { b.categoryLocked(it.id) }
             when {
                 page == TabsPage.Incognito && b.incognitoLocked -> IncognitoLock(b, Modifier.fillMaxSize(), showTabs = false)
@@ -269,8 +268,9 @@ private fun Browser.reorder(shown: List<Tab>, from: Int, to: Int) {
 }
 
 private fun Browser.select(t: Tab) {
+    TabTiming.mark(if (t.engineTab == null) "card.unloaded" else "card.live")
     overlay = dev.antite.browser.Overlay.NONE
-    switchTo(t)
+    TabTiming.stage("card.switch") { switchTo(t) }
 }
 
 @Composable

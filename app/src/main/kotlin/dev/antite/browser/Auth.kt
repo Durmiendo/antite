@@ -16,9 +16,10 @@ object Auth {
 
     // strict: for a key of the device key store bound to the unlock - asked every time, and only what the key store
     // accepts (a strong biometric or the screen lock).
-    fun require(a: Activity, reason: String, ok: () -> Unit, cancelled: () -> Unit, strict: Boolean = false) {
+    fun require(a: Activity, reason: String, ok: () -> Unit, cancelled: () -> Unit, strict: Boolean = false,
+                reuseRecent: Boolean = !strict) {
         val last = lastOk[reason]
-        if (!strict && last != null && SystemClock.elapsedRealtime() - last < GRACE_MS) return ok()
+        if (reuseRecent && last != null && SystemClock.elapsedRealtime() - last < GRACE_MS) return ok()
         val km = a.getSystemService(KeyguardManager::class.java)
         if (km == null || !km.isDeviceSecure) {
             onUnavailable(T.authNeedScreenLock)

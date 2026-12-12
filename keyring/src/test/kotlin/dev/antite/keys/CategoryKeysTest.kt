@@ -91,6 +91,21 @@ class CategoryKeysTest {
     }
 
     @Test
+    fun closingOneCategoryLeavesOtherCategoriesOpen() {
+        val keys = locking()
+        keys.setLock("a", KeyMode.DEVICE, null)
+        keys.setLock("b", KeyMode.DEVICE, null)
+        val a = keys.key("a")
+        val b = keys.key("b")
+        keys.close("a")
+        assertTrue(a.closed)
+        assertThrows(KeyRing.LockedException::class.java) { keys.key("a") }
+        assertFalse(b.closed)
+        keys.open("a", null)
+        assertFalse(keys.key("a").closed)
+    }
+
+    @Test
     fun bothNeedThePasswordAndTheDevice() {
         val k = locking()
         val a = k.key("a").print()

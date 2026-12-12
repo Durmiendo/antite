@@ -2,42 +2,48 @@ package dev.antite.browser.data
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 
 // What the new tab page keeps, each category's in its own sealed document (CategoryFiles "ntp"): the pins that open in
 // that category (outside any category: "-") and the sites hidden from its frequent ones. A locked category shows none
-// of its pins until it is opened. Pins keep one order across categories.
+// of its pins until it is opened.
 class NtpStore(private val files: CategoryFiles, private val now: () -> Long = System::currentTimeMillis) {
     companion object {
         private const val KIND = "ntp"
     }
 
-    private class Pin(val id: Long, var url: String, var title: String?, var pos: Long)
+    private data class Pin(val id: Long, var url: String, var title: String?, var pos: Long)
 
-    private class Doc(val pins: MutableList<Pin>, val hidden: MutableSet<String>, var moved: Boolean)
+    private class Doc(val pins: MutableList<Pin>, val hidden: MutableSet<String>, val moved: Boolean)
+
+    internal var legacyMigrationRunning = false
+    internal var legacyMigrated = false
 
     private val docs = HashMap<String, Doc>()
-    private var nextId = 0L
+    private val ids = StoredEntryIds(now)
 
     private fun doc(name: String): Doc? = docs[name] ?: files.read(name, KIND)?.let { o ->
-        val a = o.optJSONArray("pins") ?: JSONArray()
-        val h = o.optJSONArray("hidden") ?: JSONArray()
-        Doc((0 until a.length()).map { i ->
+        val a = if (o.has("pins")) o.getJSONArray("pins") else JSONArray()
+        val h = if (o.has("hidden")) o.getJSONArray("hidden") else JSONArray()
+        val pins = (0 until a.length()).map { i ->
             val p = a.getJSONObject(i)
             Pin(p.getLong("id"), p.getString("url"), p.optString("title").ifEmpty { null }, p.optLong("pos"))
-        }.toMutableList(), (0 until h.length()).map { h.getString(it) }.toMutableSet(), o.optBoolean("moved")).also { docs[name] = it }
+        }.toMutableList()
+        val used = pins.mapTo(HashSet()) { it.id }
+        val seen = HashSet<Long>()
+        pins.replaceAll { pin -> if (seen.add(pin.id)) pin else pin.copy(id = ids.next(used).also { used += it }) }
+        Doc(pins, (0 until h.length()).map { h.getString(it) }.toMutableSet(), o.optBoolean("moved")).also { docs[name] = it }
     }
 
     private fun write(name: String) {
         val d = docs[name] ?: return
-        val a = JSONArray()
-        d.pins.forEach { p -> a.put(JSONObject().put("id", p.id).put("url", p.url).put("pos", p.pos).apply { p.title?.let { put("title", it) } }) }
-        files.write(name, KIND, JSONObject().put("pins", a).put("hidden", JSONArray(d.hidden.sorted())).put("moved", d.moved))
+        if (!save(name, d)) throw IOException("start page category locked")
     }
 
-    private fun id(): Long {
-        val t = now()
-        nextId = if (t > nextId) t else nextId + 1
-        return nextId
+    private fun save(name: String, d: Doc): Boolean {
+        val a = JSONArray()
+        d.pins.forEach { p -> a.put(JSONObject().put("id", p.id).put("url", p.url).put("pos", p.pos).apply { p.title?.let { put("title", it) } }) }
+        return files.write(name, KIND, JSONObject().put("pins", a).put("hidden", JSONArray(d.hidden.sorted())).put("moved", d.moved))
     }
 
     private fun owner(id: Long, names: Collection<String>): Pair<String, Pin>? {
@@ -52,11 +58,11 @@ class NtpStore(private val files: CategoryFiles, private val now: () -> Long = S
     }.sortedBy { it.time }
 
     @Synchronized
-    fun add(names: Collection<String>, url: String, title: String) {
-        val d = doc(HistoryStore.NONE) ?: return
-        val last = names.distinct().flatMap { doc(it)?.pins.orEmpty() }.maxOfOrNull { it.pos } ?: -1L
-        d.pins += Pin(id(), url, title, last + 1)
-        write(HistoryStore.NONE)
+    fun add(name: String, url: String, title: String) {
+        val d = doc(name) ?: return
+        val last = d.pins.maxOfOrNull { it.pos } ?: -1L
+        d.pins += Pin(ids.next(d.pins.map { it.id }), url, title, last + 1)
+        write(name)
     }
 
     @Synchronized
@@ -74,7 +80,8 @@ class NtpStore(private val files: CategoryFiles, private val now: () -> Long = S
         val to = HistoryStore.nameOf(category)
         if (from == to) return true
         val target = doc(to) ?: return false
-        target.pins += p
+        val idInTarget = if (target.pins.any { it.id == p.id }) ids.next(target.pins.map { it.id }) else p.id
+        target.pins += p.copy(id = idInTarget, pos = (target.pins.maxOfOrNull { it.pos } ?: -1L) + 1)
         write(to)
         docs[from]?.pins?.remove(p)
         write(from)
@@ -110,7 +117,9 @@ class NtpStore(private val files: CategoryFiles, private val now: () -> Long = S
     fun release(name: String) {
         val d = doc(name) ?: return
         val none = doc(HistoryStore.NONE) ?: return
-        none.pins += d.pins
+        d.pins.forEach { p ->
+            none.pins += if (none.pins.any { it.id == p.id }) p.copy(id = ids.next(none.pins.map { it.id })) else p
+        }
         write(HistoryStore.NONE)
         docs.remove(name)
     }
@@ -130,10 +139,11 @@ class NtpStore(private val files: CategoryFiles, private val now: () -> Long = S
     fun moveOld(name: String, pins: List<Entry>, hidden: Set<String>): Boolean {
         val d = doc(name) ?: return false
         if (d.moved) return true
-        pins.forEach { e -> d.pins += Pin(id(), e.url ?: return@forEach, e.title, e.time) }
-        d.hidden += hidden
-        d.moved = true
-        write(name)
+        val imported = d.pins.toMutableList()
+        pins.forEach { e -> imported += Pin(ids.next(imported.map { it.id }), e.url ?: return@forEach, e.title, e.time) }
+        val next = Doc(imported, (d.hidden + hidden).toMutableSet(), moved = true)
+        if (!save(name, next)) return false
+        docs[name] = next
         return true
     }
 

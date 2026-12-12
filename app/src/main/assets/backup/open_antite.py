@@ -214,12 +214,14 @@ def vault_file(data, key):
 
 
 def safe(name):
-    return "".join(c if c not in '/\\:*?"<>|\0' else "_" for c in name).strip() or "_"
+    cleaned = "".join(c if c not in '/\\:*?"<>|\0' else "_" for c in name).strip()
+    return "_" if cleaned in ("", ".", "..") else cleaned
 
 
 def write(path, data):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "wb") as f:
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as f:
         f.write(data if isinstance(data, bytes) else data.encode("utf-8"))
 
 
@@ -244,6 +246,8 @@ def main():
                 sys.exit(str(e))
     z = zipfile.ZipFile(io.BytesIO(plain))
     manifest = json.loads(z.read("manifest.json"))
+    os.umask(0o077)
+    os.makedirs(out, mode=0o700)
     files = os.path.abspath(os.path.join(out, "raw"))
     for e in z.infolist():
         target = os.path.abspath(os.path.join(files, e.filename))

@@ -39,7 +39,7 @@ object EngineUpdates {
     const val INSTALL = "updatesInstall"
     const val WIFI_ONLY = "updatesWifiOnly"
     const val INTERVAL = "updatesInterval"
-    const val DEBUG = "debugInstall"
+    private const val DEBUG = "debugInstall"
     const val EXPIRED = "indexExpired"
 
     // Minutes; JobScheduler runs periodic jobs at most every 15 minutes, so shorter ones run while the browser is open.
@@ -117,7 +117,9 @@ object EngineUpdates {
         return Found(offer, shell, emptyList())
     }
 
-    fun debugEnabled(context: Context) = settings(context).getBoolean(DEBUG, false)
+    fun debugEnabled(context: Context) = state(context).getBoolean(DEBUG, false)
+
+    fun setDebugEnabled(context: Context, enabled: Boolean) = state(context).edit().putBoolean(DEBUG, enabled).apply()
 
     // Debug mode: what an index at any address offers, without checking its signature; nothing is remembered.
     fun fromAddress(context: Context, url: String): Updates {

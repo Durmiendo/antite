@@ -72,7 +72,7 @@ fun SettingsScreen(b: Browser, shown: Boolean) {
         stack += root
         stack += Page(tabs.title) { Screen(b, it, tabs) }
         when (key) {
-            TabsPage.All -> {}
+            TabsPage.Unsorted, TabsPage.All -> {}
             TabsPage.Incognito -> incognitoPage(b).let { pg -> stack += Page(pg.title) { Screen(b, it, pg) } }
             is TabsPage.Of -> b.categories.byId(key.id)?.let { c ->
                 val mine = categoriesPage(b)
@@ -363,9 +363,12 @@ internal fun tabsPage(b: Browser) = SettingsPage(T.settingsTabs) { nav ->
     note(T.tabsLiveNote)
     section(T.tabsSectionSwitcher)
     choice(b, nav, T.tabsLayout, "tabLayout", Options.tabLayouts, 0, false)
+    toggle(b, T.tabsShowAll, null, "tabShowAll", false, false)
     toggle(b, T.tabsCountTotal, null, "tabCountTotal", true, false)
     toggle(b, T.tabsCountEach, null, "tabCountEach", false, false)
     section(T.settingsCategories)
+    choice(b, nav, T.categoryUnlockFallback, "categoryUnlockFallback",
+        listOf(Option(T.categoryFallbackLast, 0), Option(T.categoryFallbackNew, 1)), 0, false)
     page(b, nav, categoriesPage(b), T.categoriesSummary(count = b.categories.list.size))
     page(b, nav, incognitoPage(b), T.incognitoSummary)
     section(T.tabsSectionSiteData)

@@ -43,10 +43,24 @@ class LocksTest {
         assertFalse(l.categoryLocked(home))
         assertFalse(l.categoryLocked(null))
         assertFalse(l.tabLocked(incognito = false, category = home))
-        l.unlockedCategories += work
+        l.openCategory(work)
         assertFalse(l.tabLocked(incognito = false, category = work))
         l.left()
         assertTrue(l.categoryLocked(work))
+    }
+
+    @Test
+    fun reopeningDoesNotRevalidateActionsFromBeforeClosing() {
+        val l = locks(Settings(locked = mutableSetOf(work)))
+        l.openCategory(work)
+        val old = l.categoryVersion(work)
+        assertTrue(l.categoryAccess(work, old))
+        l.closeCategory(work)
+        assertFalse(l.categoryAccess(work, old))
+        l.openCategory(work)
+        assertFalse(l.categoryAccess(work, old))
+        assertTrue(l.categoryAccess(work, l.categoryVersion(work)))
+        assertTrue(l.categoryAccess(home, l.categoryVersion(home)))
     }
 
     @Test

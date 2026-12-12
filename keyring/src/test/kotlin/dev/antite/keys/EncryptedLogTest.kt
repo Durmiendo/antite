@@ -42,6 +42,19 @@ class EncryptedLogTest {
     }
 
     @Test
+    fun anOversizedRecordRejectsTheWholeBatchBeforeWriting() {
+        for (cipher in Cipher256.entries) {
+            file().delete()
+            val log = written(1, cipher)
+            val size = file().length()
+            assertThrows(java.io.IOException::class.java) { log.appendAll(listOf(rec(1), ByteArray(1 shl 20))) }
+            assertEquals(size, file().length())
+            log.append(rec(2))
+            assertEquals(listOf("record 0", "record 2"), texts(log(cipher).read()))
+        }
+    }
+
+    @Test
     fun anUnfinishedAppendIsCutOff() {
         written(3)
         val size = file().length()

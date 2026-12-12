@@ -39,16 +39,17 @@ import dev.antite.browser.Browser
 import dev.antite.browser.DialogButton
 import dev.antite.browser.FormField
 import dev.antite.browser.LibraryKind
+import dev.antite.browser.lang.catching
 import dev.antite.browser.R
 import dev.antite.browser.UiDialog
 import dev.antite.browser.Urls
 import dev.antite.browser.data.CategoryId
 import dev.antite.browser.data.Db
 import dev.antite.browser.data.Entry
-import dev.antite.browser.data.HistoryStore
 import dev.antite.browser.l10n.T
 import dev.antite.browser.restoreClosed
 import dev.antite.browser.service.Downloads
+import dev.antite.browser.showForCategory
 import dev.antite.browser.unlockCategory
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -59,32 +60,47 @@ fun ago(time: Long): String {
         DateUtils.FORMAT_ABBREV_RELATIVE).toString()
 }
 
+private data class LibraryResult(val entries: List<Entry>, val unavailable: List<CategoryId?> = emptyList())
+
 @Composable
 fun LibraryScreen(b: Browser, shown: Boolean) {
     val p = LocalPalette.current
     val kind = b.libraryKind
-    var filter by remember { mutableStateOf("") }
     // Each list is kept from its last load, so a page opens with it at once and only refreshes it.
-    val lists = remember { mutableStateMapOf<LibraryKind, List<Entry>>() }
-    var found by remember { mutableStateOf<Pair<LibraryKind, List<Entry>>?>(null) }
+    val accessRevision = b.locks.categoryRevision
+    var filter by remember(accessRevision) { mutableStateOf("") }
+    val lists = remember(accessRevision) { mutableStateMapOf<LibraryKind, LibraryResult>() }
+    var found by remember(accessRevision) { mutableStateOf<Pair<LibraryKind, LibraryResult>?>(null) }
     var reload by remember { mutableIntStateOf(0) }
     var closes by remember { mutableIntStateOf(0) }
     val downloadsRevision = b.downloads.revision.intValue
     suspend fun load(k: LibraryKind, f: String) = b.db.io {
         when (k) {
-            LibraryKind.HISTORY -> b.historyOr(emptyList()) { list(b.historyCategories(), f, 2000) }
-            LibraryKind.BOOKMARKS -> bookmarks(f)
-            LibraryKind.CLOSED -> b.closedTabs.list(b.historyCategories(), f)
-            LibraryKind.DOWNLOADS -> downloads(f)
+            LibraryKind.HISTORY, LibraryKind.CLOSED -> {
+                val unavailable = ArrayList<CategoryId?>()
+                val entries = b.historyCategories().flatMap { category ->
+                    catching {
+                        if (k == LibraryKind.HISTORY) b.history.list(listOf(category), f, 2000)
+                        else b.closedTabs.list(listOf(category), f)
+                    }.getOrElse { error ->
+                        android.util.Log.w("Antite", "$k unavailable for category $category", error)
+                        unavailable += category
+                        emptyList()
+                    }
+                }
+                LibraryResult(entries.sortedByDescending { it.time }.take(if (k == LibraryKind.CLOSED) 50 else 2000), unavailable)
+            }
+            LibraryKind.BOOKMARKS -> LibraryResult(bookmarks(f))
+            LibraryKind.DOWNLOADS -> LibraryResult(downloads(f))
         }
     }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(accessRevision) {
         for (k in LibraryKind.entries) if (k !in lists) lists[k] = load(k, "")
     }
     val scope = b.historyScope
     val scoped = kind == LibraryKind.HISTORY || kind == LibraryKind.CLOSED
     val scopeLocked = scoped && b.categoryLocked(scope)
-    LaunchedEffect(kind, filter, reload, downloadsRevision, shown, scope, scopeLocked) {
+    LaunchedEffect(kind, filter, reload, downloadsRevision, shown, scope, scopeLocked, accessRevision) {
         if (!shown && kind in lists) return@LaunchedEffect
         if (filter.isEmpty()) {
             lists[kind] = load(kind, "")
@@ -101,12 +117,20 @@ fun LibraryScreen(b: Browser, shown: Boolean) {
         found = null
         closes++
     }
-    val items = if (filter.isEmpty()) lists[kind].orEmpty() else found?.takeIf { it.first == kind }?.second.orEmpty()
+    val result = if (filter.isEmpty()) lists[kind] else found?.takeIf { it.first == kind }?.second
+    val cached = result?.entries.orEmpty()
+    val unavailable = result?.unavailable.orEmpty().filter { (scope == null || scope == it) && !b.categoryLocked(it) }
+    val items = if (scoped || kind == LibraryKind.DOWNLOADS) cached.filter { entry ->
+        val id = entry.category
+        (!scoped || scope == null || scope == id) && !b.categoryLocked(id)
+    } else cached
     val loaded = if (filter.isEmpty()) kind in lists else found?.first == kind
     fun change(write: Db.() -> Unit) {
         b.activity.lifecycleScope.launch {
-            b.db.io(write)
-            reload++
+            catching { b.db.io(write) }.onSuccess { reload++ }.onFailure { error ->
+                android.util.Log.w("Antite", "library change failed", error)
+                b.toast(T.libraryChangeFailed)
+            }
         }
     }
 
@@ -130,10 +154,19 @@ fun LibraryScreen(b: Browser, shown: Boolean) {
     }
 
     fun open(e: Entry, newTab: Boolean) {
+        val id = e.category
+        if (b.categoryLocked(id)) return
         when (kind) {
-            LibraryKind.CLOSED -> b.restoreClosed(e.id)
+            LibraryKind.CLOSED -> b.restoreClosed(e.id, id)
             LibraryKind.DOWNLOADS -> b.downloads.open(e)
-            else -> {
+            LibraryKind.HISTORY -> {
+                val url = e.url ?: return
+                b.overlay = dev.antite.browser.Overlay.NONE
+                val current = b.current
+                if (!newTab && current != null && !current.incognito && current.category == id) b.load(url, false)
+                else b.openTab(url, false, null, true, id)
+            }
+            LibraryKind.BOOKMARKS -> {
                 b.overlay = dev.antite.browser.Overlay.NONE
                 b.load(e.url ?: return, newTab)
             }
@@ -146,7 +179,7 @@ fun LibraryScreen(b: Browser, shown: Boolean) {
             LibraryKind.HISTORY -> listOf(
                 DialogButton(T.openInNewTab) { open(e, true) },
                 DialogButton(T.actionCopyLink) { b.activity.copy(e.url ?: "") },
-                DialogButton(T.libraryDeleteFromHistory) { change { b.historyOr(Unit) { delete(e) } } },
+                DialogButton(T.libraryDeleteFromHistory) { change { b.history.delete(e) } },
             )
             LibraryKind.BOOKMARKS -> listOf(
                 DialogButton(T.openInNewTab) { open(e, true) },
@@ -160,7 +193,7 @@ fun LibraryScreen(b: Browser, shown: Boolean) {
             LibraryKind.CLOSED -> listOf(
                 DialogButton(T.actionRestore) { open(e, false) },
                 DialogButton(T.actionCopyLink) { b.activity.copy(e.url ?: "") },
-                DialogButton(T.libraryRemoveFromList) { change { b.closedTabs.take(e.id) } },
+                DialogButton(T.libraryRemoveFromList) { change { b.closedTabs.take(e.id, e.category) } },
             )
             LibraryKind.DOWNLOADS -> if (Downloads.loading(e)) listOf(
                 DialogButton(T.libraryCancelDownload) { b.downloads.cancel(e) },
@@ -171,14 +204,19 @@ fun LibraryScreen(b: Browser, shown: Boolean) {
                 add(DialogButton(T.libraryDropFromList) { change { deleteDownload(e.id) } })
             }
         }
-        b.show(UiDialog.Items(name, list))
+        val id = e.category
+        val version = b.locks.categoryVersion(id)
+        b.showForCategory(id, UiDialog.Items(name, list.map { action ->
+            DialogButton(action.label) { if (b.locks.categoryAccess(id, version)) action.action() }
+        }))
     }
 
     fun clearAll() = when (kind) {
         LibraryKind.HISTORY -> b.confirm(T.libraryClearHistory, T.actionDelete) { change { b.eraseHistory(b.historyCategories()) } }
         LibraryKind.CLOSED -> change { b.closedTabs.clear(b.historyCategories()) }
         LibraryKind.DOWNLOADS -> b.confirm(T.libraryClearDownloads, T.actionClear) {
-            change { clearDownloads() }
+            val access = b.openCategories().filterNotNull().associateWith(b.locks::categoryVersion)
+            change { clearDownloads(access.filter { (id, version) -> b.locks.categoryAccess(id, version) }.keys) }
         }
         LibraryKind.BOOKMARKS -> {}
     }
@@ -190,13 +228,17 @@ fun LibraryScreen(b: Browser, shown: Boolean) {
             item { SearchField(filter) { filter = it } }
             if (scoped && b.categories.list.isNotEmpty()) item { HistoryScope(b) }
             if (scopeLocked) b.categories.byId(scope)?.let { note(T.categoryLocked(name = it.name)) }
-            else if (loaded && items.isEmpty()) note(empty)
+            else if (loaded && items.isEmpty() && unavailable.isEmpty()) note(empty)
+            for (category in unavailable) {
+                val name = b.categories.byId(category)?.name ?: T.tabsUnsorted
+                note(if (kind == LibraryKind.HISTORY) T.libraryHistoryUnreadable(name = name) else T.libraryClosedUnreadable(name = name))
+            }
             if (kind == LibraryKind.DOWNLOADS && b.prefs.int("dlLayout", 0) == 1) {
                 downloadBlocks(b, items, { open(it, false) }, ::actions)
                 return@PageScaffold
             }
             // History of several categories together may repeat an id: the category keeps keys apart.
-            items(items, key = { "${it.extra}/${it.id}" }) { e ->
+            items(items, key = { "${it.category}/${it.id}" }) { e ->
                 val host = Urls.host(e.url)
                 val sub = when (kind) {
                     LibraryKind.HISTORY -> "$host · ${ago(e.time)}"
@@ -211,7 +253,7 @@ fun LibraryScreen(b: Browser, shown: Boolean) {
                         if (kind == LibraryKind.DOWNLOADS) Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
                             MediaThumb(b, e, Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)), 80) { Ico(icon) }
                         } else {
-                            val bmp = b.icons.get(e.extra?.takeIf { scoped } ?: HistoryStore.NONE, host)
+                            val bmp = b.icons.get(e.category, host)
                             if (bmp != null) SiteIcon(bmp, host, 24) else Ico(icon)
                         }
                     },

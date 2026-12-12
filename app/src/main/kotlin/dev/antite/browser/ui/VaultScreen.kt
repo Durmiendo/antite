@@ -2,11 +2,9 @@ package dev.antite.browser.ui
 
 import android.app.KeyguardManager
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
@@ -41,7 +39,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
@@ -49,6 +46,10 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -57,8 +58,9 @@ import androidx.compose.ui.unit.sp
 import dev.antite.browser.Browser
 import dev.antite.browser.R
 import dev.antite.browser.data.MediaVault
-import dev.antite.browser.data.VaultFileId
+import dev.antite.browser.data.VaultEntryId
 import dev.antite.browser.data.VaultFolderId
+import dev.antite.browser.data.VaultIndex
 import dev.antite.browser.l10n.T
 import dev.antite.browser.ring
 import kotlinx.coroutines.delay
@@ -73,26 +75,25 @@ private fun sorted(items: List<MediaVault.Item>, sort: String) = when (sort) {
     else -> items.sortedByDescending { it.time }
 }
 
-// Selected files dragged onto a folder tile or a step of the path move there. Targets and the finger are in window
+// Selected entries dragged onto a folder tile or a step of the path move there. Targets and the finger are in window
 // coordinates; TOP is the top of the storage.
 private class FolderDrop {
-    val targets = mutableStateMapOf<VaultFolderId, Rect>()
+    val targets = mutableStateMapOf<VaultFolderId, LayoutCoordinates>()
     var dragging by mutableStateOf(false)
     var finger by mutableStateOf(Offset.Unspecified)
 
-    val target: VaultFolderId? get() = if (!dragging || !finger.isSpecified) null else targets.entries.firstOrNull { it.value.contains(finger) }?.key
+    val target: VaultFolderId? get() = if (!dragging || !finger.isSpecified) null else
+        targets.entries.firstOrNull { it.value.isAttached && it.value.boundsInWindow().contains(finger) }?.key
 
-    fun finish(b: Browser, selected: List<MediaVault.Item>, clear: () -> Unit) {
+    fun finish(b: Browser, selected: Set<VaultEntryId>, clear: () -> Unit) {
         val to = target
+        cancel()
+        if (to != null && selected.isNotEmpty()) b.vaultMoveTo(selected, to.takeIf { it != TOP }, clear)
+    }
+
+    fun cancel() {
         dragging = false
         finger = Offset.Unspecified
-        if (to == null || selected.isEmpty()) return
-        val folder = to.takeIf { it != TOP }
-        val moving = selected.filter { it.folder != folder }
-        if (moving.isEmpty()) return
-        b.mediaVault.move(moving, folder)
-        b.toast(T.vaultMoved(count = moving.size))
-        clear()
     }
 }
 
@@ -102,7 +103,7 @@ fun VaultScreen(b: Browser, shown: Boolean) {
     var viewer by remember { mutableStateOf<MediaVault.Item?>(null) }
     // The open folder; null is the top of the storage.
     var folder by remember { mutableStateOf<VaultFolderId?>(null) }
-    var selected by remember { mutableStateOf(emptySet<VaultFileId>()) }
+    var selected by remember { mutableStateOf(emptySet<VaultEntryId>()) }
     var sort by remember { mutableStateOf(b.prefs.string(SORT, "date")) }
     // Closed with the page: it comes back to the search and the grid, not to the file that was open.
     LaunchedEffect(shown) {
@@ -117,7 +118,7 @@ fun VaultScreen(b: Browser, shown: Boolean) {
     val folders = b.mediaVault.folders
     if (folder != null && folders.none { it.id == folder }) folder = null
     // Files that went away (moved by another way, deleted) leave the selection.
-    val present = remember(all) { all.map { it.id }.toSet() }
+    val present = remember(all, folders) { all.map { it.id }.toSet<VaultEntryId>() + folders.map { it.id } }
     if (selected.any { it !in present }) selected = selected.filter { it in present }.toSet()
     val items = remember(all, folder, sort) { sorted(all.filter { it.folder == folder }, sort) }
     // The search looks through every folder.
@@ -130,7 +131,6 @@ fun VaultScreen(b: Browser, shown: Boolean) {
     val viewable = remember(found) { found.filter(::viewable) }
     val drop = remember { FolderDrop() }
     val root = remember { arrayOfNulls<LayoutCoordinates>(1) }
-    val chosen = all.filter { it.id in selected }
     Box(Modifier.fillMaxSize().onGloballyPositioned { root[0] = it }) {
         val focus = LocalFocusManager.current
         // The search keeps no focus under the viewer, or the keyboard comes back over it when the app is reopened.
@@ -147,7 +147,7 @@ fun VaultScreen(b: Browser, shown: Boolean) {
         val at = drop.finger
         val local = root[0]?.takeIf { it.isAttached && at.isSpecified }?.windowToLocal(at)
         if (drop.dragging && local != null) {
-            Text("${chosen.size}", color = LocalPalette.current.background, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+            Text("${selected.size}", color = LocalPalette.current.background, fontSize = 15.sp, fontWeight = FontWeight.Bold,
                 modifier = Modifier.offset { IntOffset(local.x.roundToInt() - 20, local.y.roundToInt() - 60) }
                     .clip(RoundedCornerShape(16.dp)).background(LocalPalette.current.accent).padding(horizontal = 12.dp, vertical = 6.dp))
         }
@@ -161,24 +161,29 @@ fun VaultScreen(b: Browser, shown: Boolean) {
 
 private class VaultGridState(
     val filter: String, val items: List<MediaVault.Item>, val found: List<MediaVault.Item>, val folder: VaultFolderId?,
-    val selected: Set<VaultFileId>, val sort: String, val drop: FolderDrop,
+    val selected: Set<VaultEntryId>, val sort: String, val drop: FolderDrop,
 )
 
 @Composable
 private fun VaultGrid(
     b: Browser, s: VaultGridState, onFilter: (String) -> Unit, onFolder: (VaultFolderId?) -> Unit, onSort: (String) -> Unit,
-    onSelect: (Set<VaultFileId>) -> Unit, open: (MediaVault.Item) -> Unit,
+    onSelect: (Set<VaultEntryId>) -> Unit, open: (MediaVault.Item) -> Unit,
 ) {
     val p = LocalPalette.current
     val selecting = s.selected.isNotEmpty()
-    val chosen = { b.mediaVault.items.filter { it.id in s.selected } }
+    val folders = b.mediaVault.folders
+    val subfolders = if (s.filter.isEmpty()) folders.filter { it.parent == s.folder }.sortedBy { it.name.lowercase() } else emptyList()
+    val cycles = remember(folders) { VaultIndex.cycleFolders(folders) }
+    val chosen = { (b.mediaVault.items + b.mediaVault.folders).filter { it.id in s.selected } }
+    fun toggle(id: VaultEntryId) = onSelect(if (id in s.selected) s.selected - id else s.selected + id)
+    fun dropped(id: VaultEntryId) = s.drop.finish(b, s.selected + id) { onSelect(emptySet()) }
     PageScaffold(
         if (selecting) T.vaultSelected(count = s.selected.size) else T.vaultTitle,
         { if (selecting) onSelect(emptySet()) else b.overlay = dev.antite.browser.Overlay.NONE },
         actions = {
             if (!b.vaultAccess.open) return@PageScaffold
             if (selecting) {
-                IconBtn(R.drawable.ic_select_all, T.vaultSelectAll) { onSelect(s.found.map { it.id }.toSet()) }
+                IconBtn(R.drawable.ic_select_all, T.vaultSelectAll) { onSelect(s.found.map { it.id }.toSet<VaultEntryId>() + subfolders.map { it.id }) }
                 IconBtn(R.drawable.ic_folder, T.vaultToFolder) { b.vaultMove(chosen()) { onSelect(emptySet()) } }
                 IconBtn(R.drawable.ic_delete, T.actionDelete) { b.vaultDelete(chosen()) { onSelect(emptySet()) } }
                 IconBtn(R.drawable.ic_more_vert, T.vaultMore) { b.vaultFileMenu(chosen()) { onSelect(emptySet()) } }
@@ -206,8 +211,18 @@ private fun VaultGrid(
         }
         item { SearchField(s.filter, onFilter) }
         item(key = "path") { PathLine(b, s.folder, s.drop, onFolder) }
+        if (b.mediaVault.failedDownloads > 0) note(T.vaultDownloadRecoveryFailed)
         if (b.mediaVault.pending.isNotEmpty()) item { Badge(T.vaultEncrypting, Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) }
-        val subfolders = if (s.filter.isEmpty()) b.mediaVault.folders.filter { it.parent == s.folder }.sortedBy { it.name.lowercase() } else emptyList()
+        if (s.folder == null && s.filter.isEmpty() && cycles.isNotEmpty()) {
+            note(T.vaultFolderCycle)
+            items(cycles, key = { "repair:${it.id}" }) { folder ->
+                SettingRow(folder.name, T.vaultRecoverFolder, onClick = {
+                    b.confirm(T.vaultRecoverFolderConfirm(name = folder.name), T.vaultRecoverFolder) {
+                        b.vaultMoveTo(setOf(folder.id), null)
+                    }
+                })
+            }
+        }
         if (s.items.isEmpty() && subfolders.isEmpty()) {
             note(if (s.folder == null) T.vaultEmpty else T.vaultFolderEmpty)
             if (s.folder == null) item(key = "ways") { AddWays() }
@@ -218,7 +233,13 @@ private fun VaultGrid(
             item(key = "folders:${row.first().id}") {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 3.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    row.forEach { f -> FolderTile(b, f, s.drop, Modifier.weight(1f)) { onFolder(f.id) } }
+                    row.forEach { f ->
+                        val on = f.id in s.selected
+                        val action = Modifier.weight(1f).entryGesture(f.id, on, s.drop,
+                            tap = { if (selecting) toggle(f.id) else onFolder(f.id) },
+                            hold = { onSelect(s.selected + f.id) }, dropped = { dropped(f.id) })
+                        FolderTile(f, on, s.drop, action)
+                    }
                     if (row.size == 1) Spacer(Modifier.weight(1f))
                 }
             }
@@ -229,17 +250,18 @@ private fun VaultGrid(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     row.forEach { i ->
                         val on = i.id in s.selected
-                        VaultTile(b, i, on, s.drop, Modifier.weight(1f),
+                        val action = Modifier.weight(1f).entryGesture(i.id, on, s.drop,
                             tap = {
                                 when {
-                                    selecting -> onSelect(if (on) s.selected - i.id else s.selected + i.id)
+                                    selecting -> toggle(i.id)
                                     i.id in b.mediaVault.pending -> b.toast(T.vaultEncrypting)
                                     viewable(i) -> open(i)
                                     else -> onSelect(setOf(i.id))
                                 }
                             },
                             hold = { onSelect(s.selected + i.id) },
-                            dropped = { s.drop.finish(b, chosen() + listOf(i).filter { it.id !in s.selected }) { onSelect(emptySet()) } })
+                            dropped = { dropped(i.id) })
+                        Column(action.padding(vertical = 3.dp)) { VaultTileContent(b.mediaVault, i, on) }
                     }
                     if (row.size == 1) Spacer(Modifier.weight(1f))
                 }
@@ -258,7 +280,7 @@ private fun AddWays() {
     }
 }
 
-private fun Modifier.dropTarget(drop: FolderDrop, id: VaultFolderId): Modifier = onGloballyPositioned { drop.targets[id] = it.boundsInWindow() }
+private fun Modifier.dropTarget(drop: FolderDrop, id: VaultFolderId): Modifier = onGloballyPositioned { drop.targets[id] = it }
 
 // Where the grid is: the top of the storage and the folders down to the open one, each a step back and a place to
 // drop files on. New folders come from "+" at the top, which stays in reach however deep the path gets.
@@ -288,55 +310,57 @@ private fun PathLine(b: Browser, folder: VaultFolderId?, drop: FolderDrop, onFol
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun FolderTile(b: Browser, f: MediaVault.Folder, drop: FolderDrop, modifier: Modifier, open: () -> Unit) {
+private fun FolderTile(f: MediaVault.Folder, on: Boolean, drop: FolderDrop, modifier: Modifier) {
     val p = LocalPalette.current
     val aimed = drop.target == f.id
     Row(
         modifier.height(56.dp).dropTarget(drop, f.id).clip(RoundedCornerShape(12.dp)).background(p.pill)
-            .then(if (aimed) Modifier.border(2.dp, p.accent, RoundedCornerShape(12.dp)) else Modifier)
-            .combinedClickable(onClick = open, onLongClick = { b.vaultFolderActions(f) }).padding(horizontal = 12.dp),
+            .then(if (on || aimed) Modifier.border(2.dp, p.accent, RoundedCornerShape(12.dp)) else Modifier)
+            .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Ico(R.drawable.ic_folder, size = 24, modifier = Modifier.padding(end = 10.dp))
-        Text(f.name, color = p.text, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(f.name, color = p.text, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        if (on) Ico(R.drawable.ic_check_circle, p.accent, 24)
     }
 }
 
 // A tap opens (or, while selecting, picks); a long press selects, and a finger kept down after it drags the
 // selection onto a folder.
 @Composable
-private fun VaultTile(
-    b: Browser, i: MediaVault.Item, on: Boolean, drop: FolderDrop, modifier: Modifier, tap: () -> Unit, hold: () -> Unit,
-    dropped: () -> Unit,
-) {
+private fun Modifier.entryGesture(
+    id: VaultEntryId, on: Boolean, drop: FolderDrop, tap: () -> Unit, hold: () -> Unit, dropped: () -> Unit,
+): Modifier {
     val coords = remember { arrayOfNulls<LayoutCoordinates>(1) }
-    // The gesture outlives recompositions; it must call what the latest one passed, or a tap would see an old selection.
     val onTap by rememberUpdatedState(tap)
     val onHold by rememberUpdatedState(hold)
     val onDropped by rememberUpdatedState(dropped)
-    Column(
-        modifier.padding(vertical = 3.dp).onGloballyPositioned { coords[0] = it }
-            .pointerInput(i.id) {
-                awaitEachGesture {
-                    val down = awaitFirstDown()
-                    val long = awaitLongPressOrCancellation(down.id)
-                    if (long == null) {
-                        val up = currentEvent.changes.firstOrNull { it.id == down.id }
-                        if (up != null && up.changedToUp() && !up.isConsumed) onTap()
-                        return@awaitEachGesture
-                    }
-                    onHold()
-                    drop.dragging = true
-                    drag(long.id) { change ->
+    return onGloballyPositioned { coords[0] = it }
+        .semantics(mergeDescendants = true) {
+            selected = on
+            onClick { onTap(); true }
+            onLongClick { onHold(); true }
+        }.pointerInput(id) {
+            awaitEachGesture {
+                val down = awaitFirstDown()
+                val long = awaitLongPressOrCancellation(down.id)
+                if (long == null) {
+                    val up = currentEvent.changes.firstOrNull { it.id == down.id }
+                    if (up != null && up.changedToUp() && !up.isConsumed) onTap()
+                    return@awaitEachGesture
+                }
+                onHold()
+                drop.dragging = true
+                try {
+                    val completed = drag(long.id) { change ->
                         coords[0]?.takeIf { it.isAttached }?.let { drop.finger = it.localToWindow(change.position) }
                         change.consume()
                     }
-                    onDropped()
+                    if (completed) onDropped()
+                } finally {
+                    drop.cancel()
                 }
-            },
-    ) {
-        VaultTileContent(b.mediaVault, i, on)
-    }
+            }
+        }
 }

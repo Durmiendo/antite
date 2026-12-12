@@ -45,6 +45,7 @@ internal fun from(origin: String?) = if (origin == null) "" else T.updatesOrigin
 internal fun UpdatesPage(b: Browser, nav: Nav) {
     val ctx = b.activity
     var revision by remember { mutableIntStateOf(0) }
+    val debugEnabled = remember(revision) { EngineUpdates.debugEnabled(ctx) }
     var busy by remember { mutableStateOf<String?>(null) }
     var shellBusy by remember { mutableStateOf<String?>(null) }
     val info by produceState<UpdateInfo?>(null, revision) {
@@ -161,22 +162,24 @@ internal fun UpdatesPage(b: Browser, nav: Nav) {
         }
         note(T.updatesRollbackNote(count = EngineStore.MAX_FAILED_STARTS))
         section(T.updatesDebug)
-        item(key = "debug") { DebugInstall(b) { revision++ } }
+        item(key = "debug") { DebugInstall(b, debugEnabled) { revision++ } }
     }
 }
 
 @Composable
-internal fun DebugInstall(b: Browser, changed: () -> Unit) {
+internal fun DebugInstall(b: Browser, on: Boolean, changed: () -> Unit) {
     val ctx = b.activity
-    // Kept in the browser prefs, so the row follows it even when the unlock prompt recreates this item.
-    val on = b.prefs.bool(EngineUpdates.DEBUG, false)
     var busy by remember { mutableStateOf<String?>(null) }
+    fun setEnabled(enabled: Boolean) {
+        EngineUpdates.setDebugEnabled(ctx, enabled)
+        changed()
+    }
     SwitchRow(T.updatesDebugMode, T.updatesDebugModeSummary, on) { v ->
         if (!v) {
-            b.prefs.edit { putBoolean(EngineUpdates.DEBUG, false) }
+            setEnabled(false)
         } else {
             b.confirm(T.updatesDebugWarning, T.updatesDebugEnable) {
-                Auth.require(ctx, T.updatesDebugEnableAuth, { b.prefs.edit { putBoolean(EngineUpdates.DEBUG, true) } }, {})
+                Auth.require(ctx, T.updatesDebugEnableAuth, { setEnabled(true) }, {})
             }
         }
     }

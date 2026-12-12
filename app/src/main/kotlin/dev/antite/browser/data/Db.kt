@@ -9,13 +9,13 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-data class Entry(val id: Long, val url: String?, val title: String?, val time: Long, val extra: String?)
+data class Entry(val id: Long, val url: String?, val title: String?, val time: Long, val extra: String?, val category: CategoryId? = null)
 
 data class Site(val host: String, val url: String, val title: String?)
 
 class Db private constructor(context: Context) : SQLiteOpenHelper(context, "antite.db", null, VERSION) {
     companion object {
-        const val VERSION = 4
+        const val VERSION = 6
 
         @Volatile
         private var instance: Db? = null
@@ -39,7 +39,7 @@ class Db private constructor(context: Context) : SQLiteOpenHelper(context, "anti
         db.execSQL("CREATE TABLE bookmarks (id INTEGER PRIMARY KEY, url TEXT UNIQUE NOT NULL, title TEXT, created INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE downloads (id INTEGER PRIMARY KEY, name TEXT NOT NULL, uri TEXT, mime TEXT, created INTEGER NOT NULL, status TEXT NOT NULL)")
         db.execSQL("CREATE TABLE closed (id INTEGER PRIMARY KEY, url TEXT NOT NULL, title TEXT, state TEXT, closed INTEGER NOT NULL)")
-        onUpgrade(db, 1, 4)
+        onUpgrade(db, 1, VERSION)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldV: Int, newV: Int) {
@@ -52,11 +52,20 @@ class Db private constructor(context: Context) : SQLiteOpenHelper(context, "anti
             db.execSQL("ALTER TABLE downloads ADD COLUMN size INTEGER")
         }
         if (oldV < 4) db.execSQL("ALTER TABLE pins ADD COLUMN category TEXT")
+        if (oldV < 5) db.execSQL("ALTER TABLE downloads ADD COLUMN category TEXT")
+        if (oldV < 6) {
+            db.execSQL("ALTER TABLE downloads RENAME TO downloads_old")
+            db.execSQL("CREATE TABLE downloads (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, uri TEXT, mime TEXT, created INTEGER NOT NULL, status TEXT NOT NULL, source TEXT, size INTEGER, category TEXT, failure TEXT)")
+            val columns = "id, name, uri, mime, created, status, source, size, category"
+            db.execSQL("INSERT INTO downloads ($columns) SELECT $columns FROM downloads_old")
+            db.execSQL("DROP TABLE downloads_old")
+        }
     }
 
     private fun Cursor.entries(): List<Entry> = use {
         buildList {
-            while (moveToNext()) add(Entry(getLong(0), getString(1), getString(2), getLong(3), getString(4)))
+            while (moveToNext()) add(Entry(getLong(0), getString(1), getString(2), getLong(3), getString(4),
+                if (columnCount > 5) CategoryId.parse(getString(5)) else null))
         }
     }
 
@@ -84,8 +93,16 @@ class Db private constructor(context: Context) : SQLiteOpenHelper(context, "anti
 
     // Emptied, and the file rewritten, so the addresses do not linger in its free pages.
     fun dropOldHistory() {
-        writableDatabase.delete("history", null, null)
-        writableDatabase.execSQL("VACUUM")
+        deleteOldHistory()
+        vacuum()
+    }
+
+    private fun deleteOldHistory() = writableDatabase.delete("history", null, null)
+
+    fun clearLegacyBrowsingData() {
+        val history = deleteOldHistory()
+        val closed = clearClosed()
+        if (history > 0 || closed > 0) vacuum()
     }
 
     fun isBookmarked(url: String): Boolean =
@@ -114,19 +131,21 @@ class Db private constructor(context: Context) : SQLiteOpenHelper(context, "anti
     fun bookmarks(filter: String?): List<Entry> =
         query("SELECT id, url, title, created, NULL FROM bookmarks", "created", filter, 5000)
 
-    fun addDownload(name: String, mime: String, source: String): Long = writableDatabase.insert("downloads", null, ContentValues().apply {
+    fun addDownload(name: String, mime: String, source: String, category: CategoryId? = null): Long = writableDatabase.insertOrThrow("downloads", null, ContentValues().apply {
         put("name", name)
         put("mime", mime)
         put("source", source)
         put("created", System.currentTimeMillis())
         put("status", "loading")
+        put("category", category?.value)
     })
 
-    fun finishDownload(id: Long, uri: String?, status: String, size: Long) {
+    fun finishDownload(id: Long, uri: String?, status: String, size: Long, failure: String? = null) {
         writableDatabase.update("downloads", ContentValues().apply {
             put("uri", uri)
             put("status", status)
             put("size", size)
+            put("failure", failure)
         }, "id=?", arrayOf(id.toString()))
     }
 
@@ -137,11 +156,13 @@ class Db private constructor(context: Context) : SQLiteOpenHelper(context, "anti
     }
 
     fun downloads(filter: String?): List<Entry> = query(
-        "SELECT id, uri, name, created, status || '|' || IFNULL(mime,'') || '|' || IFNULL(source,'') || '|' || IFNULL(size,-1) FROM downloads", "created", filter, 1000,
+        "SELECT id, uri, name, created, status || '|' || IFNULL(mime,'') || '|' || IFNULL(source,'') || '|' || IFNULL(size,-1) || '|' || IFNULL(failure,''), category FROM downloads", "created", filter, 1000,
     )
 
-    fun clearDownloads() {
-        writableDatabase.delete("downloads", null, null)
+    fun clearDownloads(categories: Set<CategoryId>) {
+        val ids = categories.map { it.value }.toTypedArray()
+        val allowed = if (ids.isEmpty()) "" else " OR category IN (${ids.joinToString(",") { "?" }})"
+        writableDatabase.delete("downloads", "category IS NULL$allowed", ids)
     }
 
     fun deleteDownload(id: Long) {
@@ -151,9 +172,7 @@ class Db private constructor(context: Context) : SQLiteOpenHelper(context, "anti
     fun closed(filter: String?): List<Entry> =
         query("SELECT id, url, title, closed, state FROM closed", "closed", filter, 50)
 
-    fun clearClosed() {
-        writableDatabase.delete("closed", null, null)
-    }
+    fun clearClosed() = writableDatabase.delete("closed", null, null)
 
     // The file rewritten, so what was deleted does not linger in its free pages.
     fun vacuum() = writableDatabase.execSQL("VACUUM")

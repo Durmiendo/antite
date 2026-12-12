@@ -1,6 +1,7 @@
 package dev.antite.browser
 
 import androidx.annotation.DrawableRes
+import dev.antite.browser.data.CategoryId
 import dev.antite.browser.data.MediaVault
 import dev.antite.browser.l10n.T
 import dev.antite.engine.Prompt
@@ -19,6 +20,10 @@ class FormField(
 
 sealed interface UiDialog {
     val onDismiss: () -> Unit
+
+    class Scoped(val category: CategoryId, val dialog: UiDialog, val accessible: () -> Boolean) : UiDialog {
+        override val onDismiss get() = dialog.onDismiss
+    }
 
     class Message(
         val title: String? = null,

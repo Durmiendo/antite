@@ -28,6 +28,8 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermissions
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.random.Random
@@ -121,6 +123,11 @@ class BackupScriptTest {
         assertTrue(File(readable, "history/work.json").readText().contains("Work page"))
         assertTrue(File(readable, "tabs/work.json").readText().contains("https://tab.example/"))
         assertArrayEquals(picture, File(readable, "tabs/work/${tab.id}.jpg").readBytes())
-        assertArrayEquals(content, File(readable, "vault/Films/clip.bin").readBytes())
+        val restored = File(readable, "vault/Films/clip.bin")
+        assertArrayEquals(content, restored.readBytes())
+        if (Files.getFileStore(out.toPath()).supportsFileAttributeView("posix")) {
+            assertEquals(PosixFilePermissions.fromString("rwx------"), Files.getPosixFilePermissions(out.toPath()))
+            assertEquals(PosixFilePermissions.fromString("rw-------"), Files.getPosixFilePermissions(restored.toPath()))
+        }
     }
 }

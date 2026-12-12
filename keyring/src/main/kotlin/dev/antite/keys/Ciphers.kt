@@ -22,6 +22,8 @@ enum class Cipher256(val id: Int) {
 object Ciphers {
     fun randomBytes(n: Int) = ByteArray(n).also { KeyCore.random(it) }
 
+    fun boxSize(cipher: Cipher256, plainSize: Int): Long = 1L + 24 + cipher.overhead + plainSize
+
     // Seals one piece. The nonce is 24 bytes; AES uses its first 12, which callers keep unique for the key. soft takes
     // the software AES even where the processor has AES instructions (to check that both write the same bytes).
     fun seal(cipher: Cipher256, key: CoreKey, nonce24: ByteArray, aad: ByteArray, data: ByteArray, off: Int = 0, len: Int = data.size, soft: Boolean = false): ByteArray =

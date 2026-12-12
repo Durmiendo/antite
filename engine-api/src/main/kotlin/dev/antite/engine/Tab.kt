@@ -56,7 +56,9 @@ data class ContextInfo(
     val linkText: String?,
     val srcUrl: String?,
     val isImage: Boolean,
-)
+) {
+    var saveImage: (((DownloadRequest?) -> Unit) -> Unit)? = null
+}
 
 class DownloadRequest(
     val url: String,
@@ -104,6 +106,7 @@ sealed interface MediaEvent {
 enum class LoadError { HOST_NOT_FOUND, CONNECTION, TIMEOUT, OFFLINE, SECURITY, BLOCKED, OTHER, HTTPS_ONLY }
 
 interface TabCallbacks {
+    fun active(): Boolean = true
     fun onLocationChange(url: String)
 
     fun errorPage(url: String, error: LoadError): String?

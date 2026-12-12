@@ -3,16 +3,21 @@ package dev.antite.browser
 import dev.antite.browser.data.CategoryId
 import dev.antite.browser.data.HistoryStore
 import dev.antite.browser.data.Options
+import dev.antite.browser.data.Secure
 import dev.antite.browser.data.NtpStore
+import dev.antite.browser.data.Entry
+import dev.antite.browser.data.Site
+import dev.antite.browser.data.fallbackTab
 import dev.antite.browser.data.Tab
 import dev.antite.browser.data.TabStore
 import dev.antite.browser.l10n.T
+import dev.antite.browser.lang.catching
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 
 // Tabs on the disk are under the keys of their categories (TabStore): with a password on the key ring they come only
 // after it. What the browser shows before it is a setting: the password at once, the last tab outside locked
-// categories, or a new tab in "All".
+// categories, or a new uncategorized tab.
 
 object LockedStart {
     const val PREF = "lockedStart"
@@ -21,30 +26,78 @@ object LockedStart {
     const val NEW = 2
 }
 
+internal fun Browser.createTabStore() = TabStore(
+    Secure.disk(activity), activity.filesDir, { categoryKeys.key(it) }, { Secure.cipher(activity) }, Secure.LastTab,
+).also { store -> store.onSaveFailure = { main.post { toast(T.tabsSaveFailed) } } }
+
 private val Browser.lockedStart get() = prefs.int(LockedStart.PREF, LockedStart.PASSWORD)
 
 private fun Browser.tabNames() = listOf(HistoryStore.NONE) + categories.list.map { it.id.value }
 
 // Tabs of every category whose key can be had now and that were not read yet, put back where they were. With no tab
 // shown yet, the one selected before is.
-fun Browser.loadAvailableTabs() {
-    val more = store.load(tabNames())
-    val known = tabs.map { it.id }.toSet()
-    val fresh = more.tabs.filter { it.tab.id !in known }
+fun Browser.loadAvailableTabs(replacePlaceholder: Boolean = false) {
+    moveOldHistory()
+    val more = TabTiming.stage("disk") { store.load(tabNames()) }
+    val known = tabs.mapTo(HashSet()) { it.id }
+    val fresh = more.tabs.filter { known.add(it.tab.id) }
     for (p in fresh) tabs.add(p.pos.coerceIn(0, tabs.size), p.tab)
-    val placeholder = current?.takeIf { lockedStart == LockedStart.PASSWORD && Urls.isBlank(it.url) && fresh.isNotEmpty() }
+    val placeholder = current?.takeIf { replacePlaceholder && Urls.isBlank(it.url) && fresh.isNotEmpty() }
     if (current == null || placeholder != null) {
-        val sel = tabs.firstOrNull { it.id == more.selected } ?: fresh.lastOrNull()?.tab ?: tabs.lastOrNull()
+        val sel = tabs.firstOrNull { it.id == more.selected } ?: if (categoryToResume != null) {
+            fallbackTab(tabs, alwaysNew = false) { !tabLocked(it) }
+        } else fresh.lastOrNull()?.tab ?: tabs.lastOrNull()
         if (sel != null && sel !== current) switchTo(sel)
         placeholder?.let { if (it !== current) closeTab(it) }
     }
     if (fresh.isNotEmpty()) scheduleSave()
 }
 
+private fun Browser.moveOldHistory() {
+    if (categories.loadError != null || prefs.bool("historyMoved", false)) return
+    val targets = listOf<CategoryId?>(null) + categories.list.map { it.id }
+    activity.lifecycleScope.launch {
+        db.io {
+            if (prefs.bool("historyMoved", false)) return@io
+            val pages = oldHistory()
+            val moved = pages.isEmpty() || historyOr(false) {
+                targets.forEach { import(it, pages) }
+                true
+            }
+            if (moved) {
+                dropOldHistory()
+                prefs.edit { putBoolean("historyMoved", true) }
+            }
+        }
+    }
+}
+
 fun Browser.restoreTabs() {
+    if (categories.loadError != null) toast(categoryStorageError())
     store.dropOldThumbs(categories.list.filter { categoryLocked(it.id) }.map { it.id.value })
     loadAvailableTabs()
     if (!ring.unlocked) enterLocked()
+}
+
+internal fun Browser.loadThumb(t: Tab) {
+    if (t.incognito || tabLocked(t) || t.thumb != null || t.thumbRequested) return
+    val category = t.category
+    val generation = t.sessionGeneration
+    t.thumbRequested = true
+    activity.lifecycleScope.launch {
+        val preview = store.loadThumb(category, t.id)
+        if (t.sessionGeneration != generation) return@launch
+        t.thumbRequested = false
+        if (t.category == category && !tabLocked(t) && t.thumb == null) t.thumb = preview
+    }
+}
+
+internal fun Browser.captureSoon(t: Tab, delayMs: Long, onlyWhenLoaded: Boolean) {
+    if (t !== current) return
+    val generation = t.sessionGeneration
+    main.postDelayed({
+        if (t === current && generation == t.sessionGeneration && !(onlyWhenLoaded && t.loading)) captureThumb(t)
+    }, delayMs)
 }
 
 // A tab goes into a locked category only once it is open: its tabs are written under its key, read first.
@@ -66,7 +119,7 @@ fun Browser.enterLocked() {
             } else if (current == null) newTabAndFocus(false, null)
         }
         LockedStart.NEW -> if (current == null) newTabAndFocus(false, null)
-        else -> askPassword(T.keysUnlock, { loadAvailableTabs() }, { if (current == null) newTabAndFocus(false, null) })
+        else -> askPassword(T.keysUnlock, { loadAvailableTabs(replacePlaceholder = true) }, { if (current == null) newTabAndFocus(false, null) })
     }
 }
 
@@ -103,58 +156,126 @@ fun Browser.reenter() {
     if (ring.unlocked) loadAvailableTabs() else enterLocked()
 }
 
-private fun Browser.openNames() = openCategories().map(HistoryStore::nameOf)
+internal data class NtpContent(val category: CategoryId?, val pins: List<Entry>, val frequent: List<Site>, val pinsUnreadable: Boolean)
 
-// The new tab page: pins of the categories open now, the frequent sites of the current one but those it hides.
-suspend fun Browser.loadNtp() {
+internal suspend fun Browser.loadNtp(tab: Tab) {
+    val category = tab.category
+    if (tab.incognito || categoryLocked(category)) return
+    val version = locks.categoryVersion(category)
     val count = prefs.pick("ntpFrequent", Options.frequentSites, 3, Options.customFrequent)
-    val category = current?.category
-    val (pins, frequent) = db.io {
-        moveOldPages()
-        val list = ntp.pins(openNames())
-        val hidden = ntp.hidden(HistoryStore.nameOf(category))
-        list to historyOr(emptyList()) { frequent(category, hidden + list.map { Urls.host(it.url) }, count) }
+    val name = HistoryStore.nameOf(category)
+    val content = db.io {
+        val read = catching { ntp.pins(listOf(name)) to ntp.hidden(name) }
+            .onFailure { android.util.Log.w("Antite", "start page unavailable for $name", it) }
+        val (pins, hidden) = read.getOrDefault(emptyList<Entry>() to emptySet())
+        val frequent = historyOr(emptyList()) { frequent(category, hidden + pins.map { Urls.host(it.url) }, count) }
+        NtpContent(category, pins, frequent, read.isFailure)
     }
-    ntpPins = pins
-    ntpFrequent = frequent
+    if (current === tab && tab.category == category && locks.categoryAccess(category, version)) {
+        ntpContent = content
+        migrateOldPagesLater()
+    }
+}
+
+private fun Browser.migrateOldPagesLater() {
+    if (ntp.legacyMigrated || ntp.legacyMigrationRunning) return
+    ntp.legacyMigrationRunning = true
+    activity.lifecycleScope.launch {
+        try {
+            catching { db.io { moveOldPages() } }
+                .onFailure { android.util.Log.w("Antite", "legacy pages not moved", it) }
+                .onSuccess { (complete, changed) ->
+                    ntp.legacyMigrated = complete
+                    if (changed) ntpRevision++
+                }
+        } finally {
+            ntp.legacyMigrationRunning = false
+        }
+    }
 }
 
 // Closed tabs, pins and hidden sites from before the sealed stores move in as the keys come; the old rows go. On the
 // database's thread.
-private fun Browser.moveOldPages() {
-    var moved = false
+private fun Browser.moveOldPages(): Pair<Boolean, Boolean> {
     val oldClosed = db.closed(null)
-    if (oldClosed.isNotEmpty() && closedTabs.import(oldClosed)) {
-        db.clearClosed()
-        moved = true
-    }
+    val closedSaved = oldClosed.isEmpty() || catching { closedTabs.import(oldClosed) }
+        .onFailure { android.util.Log.w("Antite", "closed tabs not moved", it) }.getOrDefault(false)
+    val closedRemoved = oldClosed.isNotEmpty() && closedSaved
+    if (closedRemoved) db.clearClosed()
     val pins = db.pins()
     val hidden = prefs.stringSet("hiddenHosts")
-    if (pins.isNotEmpty() || hidden.isNotEmpty()) {
-        var all = true
-        for (n in tabNames()) {
-            val mine = pins.filter { p -> (p.extra?.takeIf { categories.byId(CategoryId.parse(it)) != null } ?: HistoryStore.NONE) == n }
-            if (ntp.moveOld(n, mine, hidden)) mine.forEach { db.deletePin(it.id) } else all = false
-        }
-        if (all) prefs.edit { remove("hiddenHosts") }
-        moved = moved || pins.isNotEmpty()
+    if (pins.isEmpty() && hidden.isEmpty() || categories.loadError != null) {
+        if (closedRemoved) db.vacuum()
+        return (closedSaved && pins.isEmpty() && hidden.isEmpty()) to false
     }
-    if (moved) db.vacuum()
+    var all = true
+    var pinsRemoved = false
+    var hiddenChanged = false
+    for (n in tabNames()) {
+        val mine = pins.filter { p -> (p.extra?.takeIf { categories.byId(CategoryId.parse(it)) != null } ?: HistoryStore.NONE) == n }
+        val saved = catching {
+            val before = ntp.hidden(n)
+            ntp.moveOld(n, mine, hidden).also { if (it) hiddenChanged = hiddenChanged || ntp.hidden(n) != before }
+        }.onFailure { android.util.Log.w("Antite", "start page not moved for $n", it) }.getOrDefault(false)
+        if (saved) {
+            mine.forEach { db.deletePin(it.id) }
+            pinsRemoved = pinsRemoved || mine.isNotEmpty()
+        } else all = false
+    }
+    if (all) prefs.edit { remove("hiddenHosts") }
+    if (closedRemoved || pinsRemoved) catching { db.vacuum() }.onFailure { android.util.Log.w("Antite", "legacy database not compacted", it) }
+    return (closedSaved && all) to (pinsRemoved || hiddenChanged)
 }
 
-fun Browser.changeNtp(write: NtpStore.(names: List<String>) -> Unit) {
-    val names = openNames()
+internal fun Browser.categoryStorageError() = categories.loadError.let { index ->
+    if (index == null || index == 0) T.categoriesUnreadable else T.categoriesEntryUnreadable(index = index)
+}
+
+fun Browser.changeNtp(category: CategoryId?, write: NtpStore.(name: String) -> Unit) {
+    if (categoryLocked(category)) return
+    val name = HistoryStore.nameOf(category)
     activity.lifecycleScope.launch {
-        db.io { ntp.write(names) }
-        ntpRevision++
+        catching { db.io { if (!categoryLocked(category)) ntp.write(name) } }
+            .onSuccess { ntpRevision++ }.onFailure {
+                android.util.Log.w("Antite", "start page change failed for $name", it)
+                if (!categoryLocked(category)) toast(T.ntpTilesSaveFailed)
+            }
     }
+}
+
+fun Browser.selectNtpCategory(tab: Tab, category: CategoryId?, cancelled: () -> Unit) {
+    fun select() {
+        if (current !== tab || !Urls.isBlank(tab.url) || tab.incognito || categoryLocked(category)) return cancelled()
+        val container = categories.byId(category)?.container?.takeIf { containers.byId(it) != null }
+        tab.category = category
+        if (tab.container != container) {
+            tab.container = container
+            tab.state = null
+            engineView?.show(null)
+            tab.engineTab?.close()
+            tab.engineTab = null
+            switchTo(tab)
+        }
+        suggestQuery = ""
+        urlFocused = false
+        scheduleSave()
+    }
+    val target = categories.byId(category)
+    if (category != null && target == null) return cancelled()
+    if (target != null && categoryLocked(category)) unlockCategory(target, cancelled, ::select) else select()
 }
 
 // What was read with the keys leaves memory with them; read again once they are back.
 internal fun Browser.recryptPages() = tabFiles.recrypt(tabNames(), listOf("closed", "ntp", "icons"))
 
 internal fun Browser.closeSealedPages() {
+    invalidateSealedPages()
     closedTabs.close()
     ntp.close()
+}
+
+internal fun Browser.invalidateSealedPages() {
+    ntpContent = null
+    ntpRevision++
     icons.close()
 }

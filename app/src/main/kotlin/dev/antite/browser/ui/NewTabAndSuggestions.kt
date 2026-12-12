@@ -56,13 +56,11 @@ import dev.antite.browser.unlockCategory
 import dev.antite.browser.Urls
 import dev.antite.browser.data.CategoryId
 import dev.antite.browser.data.Entry
-import dev.antite.browser.data.HistoryStore
 import dev.antite.browser.data.NtpStore
+import dev.antite.browser.data.Tab
 import dev.antite.browser.l10n.T
 import dev.antite.browser.lang.catching
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import androidx.lifecycle.lifecycleScope
 import org.json.JSONArray
 
 @Composable
@@ -82,15 +80,14 @@ fun SiteIcon(bitmap: Bitmap?, host: String, size: Int) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun NewTabPage(b: Browser, modifier: Modifier) {
-    val p = LocalPalette.current
-    val pins = b.ntpPins
-    val frequent = b.ntpFrequent
-    LaunchedEffect(b.ntpRevision) {
-        if (b.ntpRevision > 0) delay(150)
-        b.loadNtp()
+internal fun NewTabPage(b: Browser, tab: Tab, category: CategoryId?, modifier: Modifier) {
+    val content = b.ntpContent?.takeIf { it.category == category && !b.categoryLocked(category) }
+    val pins = content?.pins.orEmpty()
+    val frequent = content?.frequent.orEmpty()
+    LaunchedEffect(tab, category, b.ntpRevision) {
+        b.loadNtp(tab)
     }
-    fun change(write: NtpStore.(names: List<String>) -> Unit) = b.changeNtp(write)
+    fun change(write: NtpStore.(name: String) -> Unit) = b.changeNtp(category, write)
 
     fun editPin(pin: Entry?) = b.show(UiDialog.Form(
         if (pin == null) T.ntpTileNew else T.ntpTileEdit, null,
@@ -109,7 +106,7 @@ fun NewTabPage(b: Browser, modifier: Modifier) {
             }
             val label = v[0].trim().ifEmpty { Urls.host(u) }
             val target = u
-            change { n -> if (pin == null) add(n, target, label) else update(n, pin.id, target, label) }
+            change { n -> if (pin == null) add(n, target, label) else update(listOf(n), pin.id, target, label) }
             true
         },
     ))
@@ -117,39 +114,37 @@ fun NewTabPage(b: Browser, modifier: Modifier) {
     BoxWithConstraints(modifier.dismissAddressOnTap(b)) {
         val cols = (maxWidth.value / 88).toInt().coerceIn(4, 8)
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 8.dp)) {
+            Header(b.categories.byId(category)?.name ?: T.tabsUnsorted)
             Header(T.ntpPinned)
+            if (content?.pinsUnreadable == true) Header(T.ntpTilesUnreadable)
             TileGrid(cols, pins.map { pin ->
                 TileData(pin.title ?: Urls.host(pin.url), pin.url ?: "", { b.openPin(pin.url ?: return@TileData, pin.extra, false) }, category = CategoryId.parse(pin.extra), menu = {
                     b.show(UiDialog.Items(pin.title?.ifEmpty { null } ?: Urls.host(pin.url), listOf(
                         DialogButton(T.openInNewTab) { b.openPin(pin.url ?: "", pin.extra, true) },
                         DialogButton(T.actionEdit) { editPin(pin) },
-                        DialogButton(T.ntpPinCategory(name = b.categories.byId(CategoryId.parse(pin.extra))?.name ?: T.tabsAll)) {
-                            b.show(UiDialog.Items(T.ntpPinCategory(name = b.categories.byId(CategoryId.parse(pin.extra))?.name ?: T.tabsAll),
-                                listOf(DialogButton(T.tabsAll) { change { n -> setCategory(n, pin.id, null) } }) +
+                        DialogButton(T.ntpPinCategory(name = b.categories.byId(category)?.name ?: T.tabsUnsorted)) {
+                            b.show(UiDialog.Items(T.ntpPinCategory(name = b.categories.byId(category)?.name ?: T.tabsUnsorted),
+                                listOf(DialogButton(T.tabsUnsorted) { change { n -> setCategory(listOf(n), pin.id, null) } }) +
                                     b.categories.list.map { c ->
                                         DialogButton(c.name) {
-                                            if (b.categoryLocked(c.id)) b.unlockCategory(c) { change { n -> setCategory(n, pin.id, c.id) } }
-                                            else change { n -> setCategory(n, pin.id, c.id) }
+                                            b.unlockCategory(c) { change { n -> setCategory(listOf(n), pin.id, c.id) } }
                                         }
                                     }))
                         },
-                        DialogButton(T.ntpMoveLeft) { change { n -> move(n, pin.id, -1) } },
-                        DialogButton(T.ntpMoveRight) { change { n -> move(n, pin.id, 1) } },
-                        DialogButton(T.ntpUnpin) { change { n -> delete(n, pin.id) } },
+                        DialogButton(T.ntpMoveLeft) { change { n -> move(listOf(n), pin.id, -1) } },
+                        DialogButton(T.ntpMoveRight) { change { n -> move(listOf(n), pin.id, 1) } },
+                        DialogButton(T.ntpUnpin) { change { n -> delete(listOf(n), pin.id) } },
                     )))
                 })
-            } + TileData(T.actionAdd, "", { editPin(null) }, null, add = true), b)
+            } + listOfNotNull(TileData(T.actionAdd, "", { editPin(null) }, null, add = true).takeIf { content?.pinsUnreadable != true }), b)
             if (frequent.isNotEmpty()) {
                 Header(T.ntpFrequent)
                 TileGrid(cols, frequent.map { s ->
-                    TileData(s.host, s.url, { b.load(s.url, false) }, category = b.current?.category, menu = {
+                    TileData(s.host, s.url, { b.load(s.url, false) }, category = category, menu = {
                         b.show(UiDialog.Items(s.host, listOf(
                             DialogButton(T.openInNewTab) { b.load(s.url, true) },
                             DialogButton(T.ntpPin) { change { n -> add(n, s.url, s.host) } },
-                            DialogButton(T.ntpRemoveFrequent) {
-                                val name = HistoryStore.nameOf(b.current?.category)
-                                change { hide(name, s.host) }
-                            },
+                            DialogButton(T.ntpRemoveFrequent) { change { hide(it, s.host) } },
                         )))
                     })
                 }, b)
@@ -171,7 +166,7 @@ private class TileData(val label: String, val url: String, val open: () -> Unit,
                        val category: CategoryId? = null)
 
 @Composable
-private fun Header(text: String) {
+internal fun Header(text: String) {
     Text(text, color = LocalPalette.current.textSecondary, fontSize = 14.sp, fontWeight = FontWeight.Bold,
         modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 16.dp, bottom = 8.dp))
 }
@@ -204,16 +199,17 @@ private fun TileGrid(cols: Int, tiles: List<TileData>, b: Browser) {
 fun Suggestions(b: Browser, modifier: Modifier) {
     val p = LocalPalette.current
     val text = b.suggestQuery.trim()
-    val incognito = b.current?.incognito == true
-    var local by remember { mutableStateOf(emptyList<Entry>()) }
-    var remote by remember { mutableStateOf(emptyList<String>()) }
-    LaunchedEffect(text) {
+    val tab = b.current
+    val incognito = tab?.incognito == true
+    val category = tab?.category
+    var local by remember(tab, category) { mutableStateOf(emptyList<Entry>()) }
+    var remote by remember(tab, category) { mutableStateOf(emptyList<String>()) }
+    LaunchedEffect(text, tab, category) {
         remote = emptyList()
         if (text.isEmpty()) {
             local = emptyList()
             return@LaunchedEffect
         }
-        val category = b.current?.category
         local = if (incognito) emptyList() else b.db.io {
             val marks = if (Browser.BOOKMARKS_ENABLED) bookmarkSuggestions(text, 5) else emptyList()
             val seen = marks.mapNotNull { it.url }.toHashSet()
@@ -224,7 +220,8 @@ fun Suggestions(b: Browser, modifier: Modifier) {
         val suggest = b.prefs.suggestUrl ?: return@LaunchedEffect
         delay(150)
         b.engine.fetch(suggest + Uri.encode(text), 64 * 1024) { bytes ->
-            if (bytes == null || b.suggestQuery.trim() != text) return@fetch
+            if (bytes == null || b.suggestQuery.trim() != text || b.current !== tab ||
+                tab?.category != category || (tab != null && b.tabLocked(tab))) return@fetch
             remote = catching {
                 val items = JSONArray(String(bytes)).getJSONArray(1)
                 (0 until minOf(items.length(), 6)).map { items.getString(it) }

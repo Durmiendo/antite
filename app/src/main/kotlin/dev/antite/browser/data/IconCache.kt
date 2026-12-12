@@ -36,6 +36,7 @@ class IconCache(context: Context, private val engine: Engine, private val files:
     private val colors = HashMap<String, Int>()
     private val themes = HashMap<String, Int>()
     private val inFlight = HashSet<String>()
+    @Volatile private var generation = 0
     // Index of each category read so far: host -> {id, at, theme}. IO thread only.
     private val index = HashMap<String, JSONObject>()
 
@@ -56,7 +57,8 @@ class IconCache(context: Context, private val engine: Engine, private val files:
         version.intValue++
     }
 
-    private fun indexOf(name: String): JSONObject? = index[name] ?: files.read(name, KIND)?.also { index[name] = it }
+    private fun indexOf(name: String): JSONObject? = index[name] ?: catching { files.read(name, KIND) }
+        .onFailure { android.util.Log.w("Antite", "site icon index unavailable for $name", it) }.getOrNull()?.also { index[name] = it }
 
     private fun entry(name: String, host: String): JSONObject? = indexOf(name)?.optJSONObject(host)
 
@@ -68,14 +70,16 @@ class IconCache(context: Context, private val engine: Engine, private val files:
         val k = key(name, host)
         val b = mem.get(k)
         if (b == null) {
+            val requested = generation
             mem.put(k, MISSING)
             scope.launch {
                 // Locked: asked again once the key is there.
-                if (indexOf(name) == null) return@launch withContext(Dispatchers.Main) { mem.remove(k) }
+                if (indexOf(name) == null) return@launch withContext(Dispatchers.Main) { if (requested == generation) mem.remove(k) }
                 val e = entry(name, host) ?: return@launch
                 val theme = e.optInt("theme")
                 val d = e.optString("id").ifEmpty { null }?.let { files.readPiece(name, KIND, it) }?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
                 withContext(Dispatchers.Main) {
+                    if (generation != requested) return@withContext
                     if (theme != 0) themes[k] = theme
                     if (d != null) {
                         mem.put(k, d)
@@ -138,24 +142,27 @@ class IconCache(context: Context, private val engine: Engine, private val files:
         if (host.isEmpty() || iconUrl == null || !download()) return
         val name = HistoryStore.nameOf(category)
         val url = iconUrl.takeIf { it.startsWith("https://") || it.startsWith("http://") } ?: "$origin/favicon.ico"
+        val requested = generation
         scope.launch {
             val e = entry(name, host)
             if (e != null && e.has("id") && System.currentTimeMillis() - e.optLong("at") < REFRESH_MS) return@launch
             if (files.key(name) == null) return@launch
             withContext(Dispatchers.Main) {
-                if (inFlight.add(key(name, host))) fetch(name, host, url, "$origin/favicon.ico")
+                if (generation == requested && inFlight.add(key(name, host))) fetch(name, host, url, "$origin/favicon.ico", requested)
             }
         }
     }
 
-    private fun fetch(name: String, host: String, url: String, fallback: String?) {
+    private fun fetch(name: String, host: String, url: String, fallback: String?, requested: Int) {
         val k = key(name, host)
         engine.fetch(url, MAX_BYTES) { bytes ->
             scope.launch {
+                if (generation != requested) return@launch
                 val bmp = bytes?.let { decodedOrNull { BitmapFactory.decodeByteArray(it, 0, it.size) } }
                 if (bmp == null) {
                     withContext(Dispatchers.Main) {
-                        if (fallback != null && fallback != url) fetch(name, host, fallback, null) else inFlight.remove(k)
+                        if (generation != requested) return@withContext
+                        if (fallback != null && fallback != url) fetch(name, host, fallback, null, requested) else inFlight.remove(k)
                     }
                     return@launch
                 }
@@ -171,6 +178,7 @@ class IconCache(context: Context, private val engine: Engine, private val files:
                     }
                 }
                 withContext(Dispatchers.Main) {
+                    if (generation != requested) return@withContext
                     inFlight.remove(k)
                     mem.put(k, scaled)
                     colors.remove(k)
@@ -182,6 +190,8 @@ class IconCache(context: Context, private val engine: Engine, private val files:
 
     // A category's icons leave memory with its key; read again on the next use.
     fun close() {
+        generation++
+        inFlight.clear()
         mem.evictAll()
         colors.clear()
         themes.clear()

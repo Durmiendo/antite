@@ -29,31 +29,13 @@ class TabCategory(val id: CategoryId, name: String, color: Int, icon: String?, p
     var protectDownloads by mutableStateOf(protectDownloads)
     // Its tabs show only after the device unlock, like locked incognito tabs.
     var locked by mutableStateOf(locked)
+    var closeMode by mutableStateOf(CategoryCloseMode.STRICT)
+    var downloadSubfolder by mutableStateOf<DownloadSubfolder?>(null)
     // A container id: new tabs of the category open in it.
     var container by mutableStateOf<ContainerId?>(null)
 }
 
-// A page of tabs: "All", incognito or one category.
-sealed interface TabsPage {
-    // For Compose lists and pagers, which keep only plain values as keys.
-    val key: String
-
-    data object All : TabsPage {
-        override val key = "all"
-    }
-
-    data object Incognito : TabsPage {
-        override val key = "incognito"
-    }
-
-    data class Of(val id: CategoryId) : TabsPage {
-        override val key get() = "c:${id.value}"
-    }
-}
-
-val TabsPage.category: CategoryId? get() = (this as? TabsPage.Of)?.id
-
-// The user's tab categories, in strip order. "All" and incognito are not stored: they always exist.
+// The user's tab categories, in strip order.
 class Categories(private val context: Context, private val prefs: Prefs) {
     companion object {
         const val PREF = "tabCategories"
@@ -66,28 +48,46 @@ class Categories(private val context: Context, private val prefs: Prefs) {
 
     private val dir = File(context.filesDir, "categories")
     val list = mutableStateListOf<TabCategory>()
+    var loadError: Int? = null
+        private set
 
     init {
-        catching {
-            val arr = JSONArray(prefs.string(PREF, "[]"))
-            for (i in 0 until arr.length()) {
+        val arr = catching { JSONArray(prefs.string(PREF, "[]")) }.onFailure {
+            loadError = 0
+            Log.w("Antite", "tab categories unreadable", it)
+        }.getOrNull()
+        val ids = HashSet<CategoryId>()
+        for (i in 0 until (arr?.length() ?: 0)) {
+            catching {
+                checkNotNull(arr)
                 val o = arr.getJSONObject(i)
-                val id = CategoryId.parse(o.getString("id")) ?: continue
+                val id = CategoryId.parse(o.getString("id")) ?: throw java.io.IOException("invalid category id")
+                if (!ids.add(id)) throw java.io.IOException("duplicate category id")
                 list += TabCategory(id, o.optString("name"), o.optInt("color", COLORS[0]),
                     o.optString("icon").ifEmpty { null }, o.optBoolean("protect"), o.optBoolean("lock"))
-                    .apply { container = ContainerId.parse(o.optString("container")) }
+                    .apply {
+                        container = ContainerId.parse(o.optString("container"))
+                        closeMode = CategoryCloseMode.entries.firstOrNull { it.name == o.optString("closeMode") } ?: CategoryCloseMode.STRICT
+                        downloadSubfolder = DownloadSubfolder.parse(o.optString("downloadSubfolder"))
+                    }
+            }.onFailure {
+                if (loadError == null) loadError = i + 1
+                Log.w("Antite", "tab category ${i + 1} unreadable", it)
             }
-        }.onFailure { Log.w("Antite", "tab categories unreadable", it) }
+        }
     }
 
     fun byId(id: CategoryId?) = list.firstOrNull { it.id == id }
 
     fun save() {
+        if (loadError != null) return
         val arr = JSONArray()
         list.forEach { c ->
             arr.put(JSONObject().put("id", c.id.value).put("name", c.name).put("color", c.color).put("protect", c.protectDownloads).put("lock", c.locked)
                 .apply { c.icon?.let { put("icon", it) } }
-                .apply { c.container?.let { put("container", it.value) } })
+                .apply { c.container?.let { put("container", it.value) } }
+                .apply { if (c.closeMode != CategoryCloseMode.STRICT) put("closeMode", c.closeMode.name) }
+                .apply { c.downloadSubfolder?.let { put("downloadSubfolder", it.toString()) } })
         }
         prefs.edit { putString(PREF, arr.toString()) }
     }
@@ -100,12 +100,14 @@ class Categories(private val context: Context, private val prefs: Prefs) {
     }
 
     fun delete(c: TabCategory) {
+        if (loadError != null) return
         list.remove(c)
         c.icon?.let { File(dir, it).delete() }
         save()
     }
 
     fun move(c: TabCategory, delta: Int) {
+        if (loadError != null) return
         val i = list.indexOf(c)
         val j = i + delta
         if (i < 0 || j !in list.indices) return

@@ -145,4 +145,14 @@ class BackupCipherTest {
         assertEquals("version 1 backup", String(open(v1, "old")))
         assertThrows(WrongPasswordException::class.java) { open(v1, "new") }
     }
+
+    @Test
+    fun version2BackupStillOpens() {
+        val hex = "414e54495445424b02000000020000004001000102030405060708090a0b0c0d0e0f1011121314151617" +
+            "0000002096259cf5fca5eaff6a19c1bdd13fd7faed711a644ebb098a5fc8ee6d21db7262"
+        val fixture = hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        assertEquals("version 2 backup", String(open(fixture, "old")))
+        assertEquals(listOf(KeyRing.KdfParams(2, 64, 1)), asked)
+        assertThrows(WrongPasswordException::class.java) { open(fixture, "new") }
+    }
 }

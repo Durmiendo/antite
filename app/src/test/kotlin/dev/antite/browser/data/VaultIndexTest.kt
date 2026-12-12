@@ -6,6 +6,8 @@ import dev.antite.keys.Cipher256
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -57,24 +59,52 @@ class VaultIndexTest {
 
     @Test
     fun deletingAFolderLiftsItsContentsOneLevel() {
-        val (fs, its) = VaultIndex.deleteFolder(folders, items, folders[0])
-        assertEquals(listOf(Folder(d(8), "day 1", parent = null), Folder(d(9), "night", parent = d(8))), fs)
-        assertEquals(null, its.first { it.id == VaultFileId(2) }.folder)
+        val result = VaultIndex.removing(VaultIndex.Contents(items, folders), setOf(d(7)))
+        assertEquals(listOf(Folder(d(8), "day 1", parent = null), Folder(d(9), "night", parent = d(8))), result.folders)
+        assertNull(result.items.first { it.id == VaultFileId(2) }.folder)
     }
 
     @Test
     fun aFolderCannotGoIntoItselfOrItsOwnFolders() {
-        assertFalse(VaultIndex.canMove(folders, folders[0], d(7)))
-        assertFalse(VaultIndex.canMove(folders, folders[0], d(9)))
-        assertTrue(VaultIndex.canMove(folders, folders[2], d(7)))
-        assertTrue(VaultIndex.canMove(folders, folders[1], null))
+        assertEquals(VaultIndex.MoveFailure.CYCLE, VaultIndex.moveFailure(folders, setOf(d(7)), d(7)))
+        assertEquals(VaultIndex.MoveFailure.CYCLE, VaultIndex.moveFailure(folders, setOf(d(7)), d(9)))
+        assertNull(VaultIndex.moveFailure(folders, setOf(d(9)), d(7)))
+        assertNull(VaultIndex.moveFailure(folders, setOf(d(8)), null))
     }
 
     @Test
-    fun aBrokenLoopInTheTreeDoesNotHang() {
+    fun aPersistedLoopCanBeRepairedWithoutMovingItsFiles() {
         val loop = listOf(Folder(d(1), "x", parent = d(2)), Folder(d(2), "y", parent = d(1)), Folder(d(3), "z"))
-        assertTrue(VaultIndex.canMove(loop, loop[2], d(1)))
-        assertEquals(64, VaultIndex.path(loop, d(1)).size)
+        val file = items.first().copy(folder = d(2))
+        val stored = VaultIndex.decode(VaultIndex.encode(listOf(file), loop, emptyMap()))
+        val before = VaultIndex.Contents(stored.items, stored.folders)
+        assertEquals(VaultIndex.MoveFailure.BROKEN_TARGET, VaultIndex.moveFailure(before.folders, setOf(d(3)), d(1)))
+        assertEquals(loop.take(2), VaultIndex.cycleFolders(before.folders))
+        assertEquals(listOf(d(2), d(1)), VaultIndex.path(before.folders, d(1)).map { it.id })
+        val repaired = VaultIndex.moving(before, setOf(d(1)), null)
+        assertTrue(VaultIndex.cycleFolders(repaired.folders).isEmpty())
+        assertEquals(listOf(file), repaired.items)
+    }
+
+    @Test
+    fun secondMoveUsesTheLatestTreeAndRejectsTheWholeMixedSelection() {
+        val roots = listOf(Folder(d(7), "x"), Folder(d(8), "y"))
+        val first = VaultIndex.moving(VaultIndex.Contents(items, roots), setOf(d(7)), d(8))
+        val error = assertThrows(VaultIndex.MoveException::class.java) {
+            VaultIndex.moving(first, setOf(d(8), items.first().id), d(7))
+        }
+        assertEquals(VaultIndex.MoveFailure.CYCLE, error.reason)
+        assertNull(first.items.first().folder)
+        assertEquals(d(8), first.folders.first().parent)
+    }
+
+    @Test
+    fun deletionLiftsUnselectedContentsPastEverySelectedAncestor() {
+        val retained = items.last().copy(folder = d(8))
+        val result = VaultIndex.removing(VaultIndex.Contents(listOf(items.first(), retained), folders),
+            setOf(d(7), d(8), items.first().id))
+        assertEquals(listOf(retained.copy(folder = null)), result.items)
+        assertEquals(listOf(folders.last().copy(parent = null)), result.folders)
     }
 
     @Test

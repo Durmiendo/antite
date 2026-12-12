@@ -158,16 +158,16 @@ class HistoryStore(
     @Synchronized
     fun visited(category: CategoryId?, urls: List<String>) = book(nameOf(category)).index.visited(urls)
 
-    // Entries of several categories together, newest first; extra holds the category, for deleting one.
+    // Entries of several categories together, newest first.
     @Synchronized
     fun list(categories: Collection<CategoryId?>, filter: String?, limit: Int): List<Entry> =
-        categories.map(::nameOf).distinct().flatMap { n -> book(n).index.list(filter, limit).map { it.copy(extra = n) } }
+        categories.distinct().flatMap { category -> book(nameOf(category)).index.list(filter, limit).map { it.copy(category = category) } }
             .sortedByDescending { it.time }.take(limit)
 
     @Synchronized
     fun delete(e: Entry) {
         val url = e.url ?: return
-        val name = e.extra ?: NONE
+        val name = nameOf(e.category)
         val protected = keys ?: return write(name, Event.Delete(url))
         val working = book(name)
         val next = HistoryIndex(now)

@@ -251,6 +251,13 @@ class EngineSetupActivity : ComponentActivity() {
                     TextButton(onClick = ::check) { Text(T.actionRetry, color = p.accent, fontSize = 16.sp) }
                     TextButton(onClick = { adding = true }) { Text(T.engineOtherSource, color = p.accent, fontSize = 16.sp) }
                 }
+                val current = Sources.updateSource(this)
+                Sources.enabled(this).filter { it.builtin && it.id != current.id }.forEach { source ->
+                    TextButton(onClick = {
+                        Sources.setUpdateSource(this, source.id)
+                        check()
+                    }) { Text(source.name, color = p.accent, fontSize = 16.sp) }
+                }
             }
         }
     }

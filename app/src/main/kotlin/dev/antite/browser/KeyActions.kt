@@ -4,6 +4,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import dev.antite.browser.data.Secure
+import dev.antite.browser.data.VaultShare
 import dev.antite.browser.l10n.T
 import dev.antite.keys.Cipher256
 import dev.antite.keys.KeyRing
@@ -46,6 +47,7 @@ internal fun keyWork(work: () -> Unit, done: (String?) -> Unit) {
 
 fun Browser.askPassword(title: String, then: () -> Unit, cancelled: () -> Unit = {}) {
     var ok = false
+    val replacePlaceholder = !ring.unlocked && prefs.int(LockedStart.PREF, LockedStart.PASSWORD) == LockedStart.PASSWORD
     show(UiDialog.Password(title, onSubmit = { chars, done ->
         val bytes = chars.toSecretBytes()
         keyWork({ ring.unlock(bytes) }) { e ->
@@ -54,7 +56,7 @@ fun Browser.askPassword(title: String, then: () -> Unit, cancelled: () -> Unit =
             if (e == null) {
                 mediaVault.open()
                 moveCipher()
-                loadAvailableTabs()
+                loadAvailableTabs(replacePlaceholder)
                 then()
             }
         }
@@ -70,7 +72,10 @@ fun Browser.unlockSecrets(reason: String, ok: () -> Unit, cancelled: () -> Unit 
 
 // With a password the keys go when the vault locks: the vault is closed and every data key is wiped.
 fun Browser.lockKeys() {
-    if (!ring.mode.usesPassword) return
+    if (!ring.mode.usesPassword) {
+        VaultShare.revokeAll(activity)
+        return
+    }
     dropTabsForLock()
     closeSealedPages()
     mediaVault.close()

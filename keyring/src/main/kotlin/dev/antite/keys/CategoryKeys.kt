@@ -173,6 +173,12 @@ class CategoryKeys(
     }
 
     @Synchronized
+    fun close(name: String) {
+        opened.remove(name)
+        rings[name]?.lock()
+    }
+
+    @Synchronized
     fun lock() {
         keys.values.forEach { it.close() }
         keys.clear()

@@ -7,6 +7,7 @@ import dev.antite.keys.readAll
 import dev.antite.keys.renameDurably
 import dev.antite.keys.replace
 import java.io.File
+import java.io.IOException
 
 // The data folder replaced by a staged one, so that a stop anywhere leaves the old data or the new, never a mix.
 // Nothing changes until commit(); from then on recover() carries the swap through, from wherever it stopped, on any
@@ -24,7 +25,7 @@ class DataSwap(private val disk: Disk, private val root: File) {
         // The engine and whom it trusts for updates (sources, keys) stay this device's: a backup must not bring in
         // another update source, or a backup file from someone else would install their engine.
         // The key files are wrapped by this device's Keystore and are of no use elsewhere.
-        val DEVICE_ONLY = listOf("files/engines", "shared_prefs/engines.xml", "files/keys")
+        val DEVICE_ONLY = listOf("files/engines", "shared_prefs/engines.xml", "shared_prefs/engines.xml.bak", "files/keys")
     }
 
     val stage = File(root, IN_DIR)
@@ -32,6 +33,8 @@ class DataSwap(private val disk: Disk, private val root: File) {
     private val marker = File(root, COMMIT)
 
     fun commit() = disk.replace(marker, byteArrayOf('1'.code.toByte()))
+
+    fun committed(): Boolean = disk.exists(marker)
 
     // keys(true) puts the imported keys in place, keys(false) forgets them; it runs once files/keys is back.
     fun recover(keys: (adopt: Boolean) -> Unit) {
@@ -44,7 +47,10 @@ class DataSwap(private val disk: Disk, private val root: File) {
             }
             return
         }
-        if (disk.readAll(marker).contentEquals(byteArrayOf('1'.code.toByte()))) {
+        val phase = disk.readAll(marker).singleOrNull()?.toInt()
+        if (phase != '1'.code && phase != '2'.code) throw IOException("invalid restore stage")
+        if (phase == '1'.code) {
+            if (!disk.isDirectory(stage)) throw IOException("staged profile is missing")
             disk.mkdirs(old)
             for (f in disk.children(root)) if (f.name !in SKIPPED) disk.rename(f, File(old, f.name))
             disk.syncFolder(old)
