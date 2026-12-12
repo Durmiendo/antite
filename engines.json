@@ -1,44 +1,44 @@
 {
   "format": 1,
-  "serial": 1796628751,
-  "published": "2026-12-07T07:32:31Z",
-  "expires": 1799220751,
+  "serial": 1797060105,
+  "published": "2026-12-12T07:21:45Z",
+  "expires": 1799652105,
   "engines": [
     {
       "id": "gecko-release",
       "type": "gecko",
       "api": 4,
       "channel": "release",
-      "version": "161.0.20261130185826.3",
+      "version": "162.0.20261204170453",
       "minShell": 19,
       "adapter": {
         "url": [
-          "https://github.com/Durmiendo/antite/releases/download/engine-161.0.20261130185826.3/gecko-161.0.20261130185826.3-adapter.zip"
+          "https://github.com/Durmiendo/antite/releases/download/engine-162.0.20261204170453/gecko-162.0.20261204170453-adapter.zip"
         ],
-        "size": 648574,
-        "sha256": "b496464b72140fc0a81875664b046bb03b180b41d5fb6dcb04aef29bb0e70bc0"
+        "size": 651992,
+        "sha256": "36bbb866db67d08c5c7d962c3578659f5beb903f38fd2ef7032ca0d008611391"
       },
       "upstream": {
         "arm64-v8a": {
           "url": [
-            "https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview-arm64-v8a/161.0.20261130185826/geckoview-arm64-v8a-161.0.20261130185826.aar"
+            "https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview-arm64-v8a/162.0.20261204170453/geckoview-arm64-v8a-162.0.20261204170453.aar"
           ],
-          "size": 93448531,
-          "sha256": "67fd35c045a22df6bdd3bd9b89ade55028826a5af487ce6c9c6c680801d28c37"
+          "size": 94050558,
+          "sha256": "fcb06c7671f47759748b4789ce654a18c0c0d556d554a888fe50721b73e247bd"
         },
         "armeabi-v7a": {
           "url": [
-            "https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview-armeabi-v7a/161.0.20261130185826/geckoview-armeabi-v7a-161.0.20261130185826.aar"
+            "https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview-armeabi-v7a/162.0.20261204170453/geckoview-armeabi-v7a-162.0.20261204170453.aar"
           ],
-          "size": 90523333,
-          "sha256": "e3c68adbcb4ad6ef278452b05d0af3c999d1ee017f75bcf2c53de843516c4642"
+          "size": 91054289,
+          "sha256": "b680fe2eefd805754f736a82651ac580fc871560a1c0fbdad8a8b958d07d45f2"
         },
         "x86_64": {
           "url": [
-            "https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview-x86_64/161.0.20261130185826/geckoview-x86_64-161.0.20261130185826.aar"
+            "https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview-x86_64/162.0.20261204170453/geckoview-x86_64-162.0.20261204170453.aar"
           ],
-          "size": 98515189,
-          "sha256": "eb3f1dcad1898e66f4377abb4e35c8a63d22ec2420618efbbb7b76ce3ee8476c"
+          "size": 99096961,
+          "sha256": "8f7266480744ed006f8b57a179ed899b36294feec1360cc7ecb406bc3a650653"
         }
       }
     },
