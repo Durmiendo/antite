@@ -1,13 +1,19 @@
 package dev.antite.browser.transfer
 
 import android.database.sqlite.SQLiteDatabase
+import dev.antite.browser.data.ClosedTabs
+import dev.antite.browser.data.CategoryFiles
+import dev.antite.browser.data.NtpStore
+import dev.antite.browser.data.TabSnapshot
 import dev.antite.browser.data.Db
+import dev.antite.browser.data.HistoryStore
 import dev.antite.browser.data.SecretBox
 import dev.antite.browser.data.TabWrites
 import dev.antite.browser.data.Vault
 import dev.antite.browser.data.VaultIndex
 import dev.antite.browser.l10n.T
 import dev.antite.browser.lang.catching
+import dev.antite.keys.CategoryKeys
 import dev.antite.keys.Cipher256
 import dev.antite.keys.CoreKey
 import dev.antite.keys.Disk
@@ -28,16 +34,29 @@ internal class BackupValidation(
     private val history: HistoryKeys,
     private val keys: Map<KeyDomain, CoreKey>,
 ) {
-    private var lockedCategories = emptySet<String>()
+    private val categories = HashMap<String, KeyRing>()
 
-    fun check(modern: Boolean) {
+    fun check(modern: Boolean, unlock: (String, KeyRing) -> Unit) {
         if (modern && !keys.keys.containsAll(KeyRing.DOMAINS)) throw IOException(T.transferMissingKeys)
-        lockedCategories = BackupCategoryKeys(disk, root).check()
-        checkDatabase("antite.db", Db.VERSION)
-        checkDatabase("vault.db", Vault.VERSION, keys[KeyRing.SECRETS])
-        section(T.vaultTitle) { checkMedia() }
-        section(T.menuHistory) { checkHistory() }
-        section(T.transferTabStore) { checkPages() }
+        try {
+            val locked = BackupCategoryKeys(disk, root).check()
+            val labels = if (locked.isEmpty()) emptyMap() else categoryLabels(disk, root)
+            for ((index, name) in locked.withIndex()) {
+                val ring = backupRing(disk, root, name)
+                categories[name] = ring
+                if (!ring.exists) throw IOException("missing category key")
+                unlock(labels[name] ?: T.transferCategoryNumber(number = index + 1), ring)
+                ring.key(CategoryKeys.DATA)
+            }
+            checkDatabase("antite.db", Db.VERSION)
+            checkDatabase("vault.db", Vault.VERSION, keys[KeyRing.SECRETS])
+            section(T.vaultTitle) { checkMedia() }
+            section(T.menuHistory) { checkHistory() }
+            section(T.transferTabStore) { checkPages() }
+        } finally {
+            categories.values.forEach { it.lock() }
+            categories.clear()
+        }
     }
 
     private fun checkDatabase(name: String, maxVersion: Int, key: CoreKey? = null) {
@@ -91,25 +110,14 @@ internal class BackupValidation(
         if (!disk.exists(file)) return
         val key = keys[KeyRing.VAULT] ?: throw IOException(T.transferMissingKeys)
         val index = VaultIndex.read(disk, file, key)
-        val buffer = ByteArray(64 * 1024)
         try {
             for (item in index.items + index.downloads.filter { disk.exists(File(dir, "${it.id}.downloaded")) }) {
                 val path = File(dir, "${item.id}.enc")
                 val box = index.keys[item.id]
                 if (box == null && disk.exists(File(dir, item.id.toString()))) continue
-                val contentsKey = if (index.raw) box?.let { CoreKey.import(it.copyOf()) } else box?.let {
-                    CoreKey.unwrap(key, it, "antite-vault-file-${item.id}".encodeToByteArray())
-                }
-                if (contentsKey == null || !disk.exists(path)) {
-                    contentsKey?.close()
-                    throw IOException("vault file ${item.id} or its key is missing")
-                }
-                VaultFile.Reader(disk, path, contentsKey).stream().use { input ->
-                    while (input.read(buffer) >= 0) Unit
-                }
+                VaultFile.Reader(disk, path, VaultIndex.fileKey(key, item.id, box, index.raw)).use { it.verify() }
             }
         } finally {
-            buffer.fill(0)
             if (index.raw) index.keys.values.forEach { it.fill(0) }
         }
     }
@@ -120,7 +128,12 @@ internal class BackupValidation(
             if (!disk.exists(current.log) || !disk.exists(current.box)) throw IOException("history snapshot incomplete for $name")
             withCategory(name) { wrapping ->
                 history.open(name, current, wrapping).use { key ->
-                    EncryptedLog(disk, current.log, key) { Cipher256.XCHACHA }.read().forEach { it.fill(0) }
+                    val records = EncryptedLog(disk, current.log, key) { Cipher256.XCHACHA }.read()
+                    try {
+                        records.forEach(HistoryStore::decode)
+                    } finally {
+                        records.forEach { it.fill(0) }
+                    }
                 }
             }
         }
@@ -129,8 +142,9 @@ internal class BackupValidation(
     private fun checkPages() {
         val tabs = File(root, "files/tabs")
         TabWrites.recoverFiles(disk, tabs)
+        CategoryFiles.recoverPins(disk, tabs)
         val old = File(root, "files/tabs.json")
-        if (disk.exists(old)) checkRows(JSONObject(disk.readAll(old).decodeToString()).getJSONArray("tabs"), urlRequired = false)
+        if (disk.exists(old)) TabSnapshot.tabs(JSONObject(disk.readAll(old).decodeToString()))
         for (file in disk.list(tabs)) {
             val kind = file.extension
             if (kind !in setOf("tabs", "closed", "ntp", "icons")) continue
@@ -139,10 +153,10 @@ internal class BackupValidation(
                 val plain = SealedFile(disk, file, "$kind/$name".encodeToByteArray()).read(key)
                 try {
                     val json = JSONObject(plain.decodeToString())
-                    if (kind == "tabs" || kind == "closed") checkRows(json.getJSONArray(kind), urlRequired = kind != "tabs")
-                    if (kind == "ntp") {
-                        checkRows(json.getJSONArray("pins"), urlRequired = true)
-                        json.getJSONArray("hidden")
+                    when (kind) {
+                        "tabs" -> TabSnapshot.tabs(json)
+                        "closed" -> ClosedTabs.decode(name, json)
+                        "ntp" -> NtpStore.checkDocument(json)
                     }
                 } finally {
                     plain.fill(0)
@@ -151,18 +165,10 @@ internal class BackupValidation(
         }
     }
 
-    private fun checkRows(rows: org.json.JSONArray, urlRequired: Boolean) {
-        for (i in 0 until rows.length()) {
-            val row = rows.getJSONObject(i)
-            row.getLong("id")
-            if (urlRequired) row.getString("url")
-        }
-    }
-
     private fun withCategory(name: String, check: (CoreKey) -> Unit) {
         val dir = File(root, "files/history/keys")
         val file = File(dir, "category-$name.key")
-        if (name in lockedCategories) return
+        categories[name]?.let { return it.withKey(CategoryKeys.DATA, check) }
         val key = keys[KeyRing.HISTORY] ?: throw IOException(T.transferMissingKeys)
         val category = CoreKey.unwrap(key, disk.readAll(file), name.encodeToByteArray())
             ?: throw IOException("category key unreadable for $name")

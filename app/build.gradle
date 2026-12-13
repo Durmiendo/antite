@@ -13,7 +13,7 @@ android {
         minSdk 30
         targetSdk 36
         versionCode shellVersionCode as int
-        versionName '0.1'
+        versionName "0.1.${shellVersionCode}"
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         // Helpers that e2e scripts call by class name; not tests of their own.
         testInstrumentationRunnerArguments notPackage: 'dev.antite.browser.e2etools'

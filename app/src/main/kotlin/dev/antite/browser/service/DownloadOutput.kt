@@ -3,6 +3,7 @@ package dev.antite.browser.service
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.util.Log
 import dev.antite.browser.data.Db
@@ -16,7 +17,7 @@ internal class DownloadOutput(
         Db.get(context).finishDownload(task.id, uri?.toString(), status, task.done, code(task.error))
     },
 ) {
-    enum class Stage { CREATE, COPY, LENGTH, PUBLISH, INDEX, VAULT }
+    enum class Stage { CREATE, COPY, LENGTH, PUBLISH, INDEX, VAULT, PARTIAL_FILE }
 
     class Failure(val stage: Stage, cause: Throwable) : IOException(stage.name, cause)
 
@@ -36,28 +37,37 @@ internal class DownloadOutput(
             }
         }
         var error = copy.exceptionOrNull()
-        task.error = error
-        val status = when {
+        var status = when {
             task.cancelled -> DownloadService.CANCELLED
             error != null -> DownloadService.FAILED
             else -> DownloadService.DONE
         }
         if (status != DownloadService.DONE) {
             catching { task.body?.close() }
-            target?.takeIf { task.target == null }?.let { created ->
-                catching { context.contentResolver.delete(created, null, null) }
-                    .onFailure { if (!task.confidential) Log.w("Antite", "unfinished download not removed", it) }
+            if (target != null && !removeUnfinished(target, task) && task.target != null) {
+                error = Failure(Stage.PARTIAL_FILE, error ?: IOException("download cancelled"))
+                status = DownloadService.FAILED
             }
         }
+        task.error = error
         val uri = target.takeIf { status == DownloadService.DONE }
         val index = catching {
             if (task.id >= 0) record(task, uri, status)
         }
         if (index.isFailure && status == DownloadService.DONE) error = Failure(Stage.INDEX, checkNotNull(index.exceptionOrNull()))
-        if (error != null && !task.confidential && !task.cancelled) Log.w("Antite", "download failed", error)
+        if (error != null && !task.confidential && status == DownloadService.FAILED) Log.w("Antite", "download failed", error)
         val finalStatus = if (index.isFailure && status == DownloadService.DONE) DownloadService.FAILED else status
         return Completion(finalStatus, uri, error)
     }
+
+    private fun removeUnfinished(uri: Uri, task: DownloadService.Task): Boolean = catching {
+        val resolver = context.contentResolver
+        if (task.target != null && DocumentsContract.isDocumentUri(context, uri)) {
+            DocumentsContract.deleteDocument(resolver, uri)
+        } else {
+            resolver.delete(uri, null, null) > 0
+        }
+    }.onFailure { if (!task.confidential) Log.w("Antite", "unfinished download not removed", it) }.getOrDefault(false)
 
     private fun create(task: DownloadService.Task): Uri = context.contentResolver.insert(
         MediaStore.Downloads.EXTERNAL_CONTENT_URI, ContentValues().apply {
@@ -116,6 +126,7 @@ internal class DownloadOutput(
             Stage.PUBLISH -> T.downloadFailurePublish
             Stage.INDEX -> T.downloadFailureIndex
             Stage.VAULT -> T.downloadFailureVault
+            Stage.PARTIAL_FILE -> T.downloadFailurePartialFile
             null -> T.downloadFailed
         }
     }

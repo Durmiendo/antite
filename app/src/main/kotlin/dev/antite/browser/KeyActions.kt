@@ -3,6 +3,7 @@ package dev.antite.browser
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import dev.antite.browser.data.PickerSession
 import dev.antite.browser.data.Secure
 import dev.antite.browser.data.VaultShare
 import dev.antite.browser.l10n.T
@@ -16,7 +17,7 @@ import kotlin.concurrent.thread
 
 val Browser.ring: KeyRing get() = Secure.ring(activity)
 
-private val mainHandler = Handler(Looper.getMainLooper())
+private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
 // UTF-8 bytes of the chars without a String in between; the chars and the encoder's buffer are wiped.
 internal fun CharArray.toSecretBytes(): ByteArray {
@@ -63,6 +64,33 @@ fun Browser.askPassword(title: String, then: () -> Unit, cancelled: () -> Unit =
     }, onDismiss = { if (!ok) cancelled() }))
 }
 
+internal fun confirmStorageAccess(
+    mode: KeyRing.Mode,
+    password: (() -> Unit) -> Unit,
+    device: (() -> Unit) -> Unit,
+    confirmed: () -> Unit,
+) {
+    val next = { if (mode.usesDevice) device(confirmed) else confirmed() }
+    if (mode.usesPassword) password(next) else next()
+}
+
+internal fun Browser.confirmStorage(valid: () -> Boolean, requestingDevice: () -> Unit, confirmed: () -> Unit) {
+    val mode = ring.mode
+    fun current() = valid() && ring.mode == mode
+    confirmStorageAccess(mode, password = { next ->
+        show(UiDialog.Password(T.storageUnlockTitle, onSubmit = { chars, done ->
+            val bytes = chars.toSecretBytes()
+            keyWork({ ring.unlock(bytes, verifyOnly = true) }) { error ->
+                done(error)
+                if (error == null && current()) next()
+            }
+        }))
+    }, device = { next ->
+        requestingDevice()
+        Auth.require(activity, T.storageUnlockTitle, next, {}, strict = true)
+    }) { if (current()) confirmed() }
+}
+
 // Passwords, addresses and cards: the device unlock as before, or the key ring's password when it has one.
 fun Browser.unlockSecrets(reason: String, ok: () -> Unit, cancelled: () -> Unit = {}) {
     if (!ring.mode.usesPassword) return Auth.require(activity, reason, ok, cancelled)
@@ -89,7 +117,10 @@ private fun Browser.newPassword(title: String, apply: (ByteArray) -> Unit) {
         val bytes = chars.toSecretBytes()
         keyWork({ apply(bytes) }) { e ->
             done(e)
-            if (e == null) toast(T.keysApplied)
+            if (e == null) {
+                PickerSession.revoke()
+                toast(T.keysApplied)
+            }
         }
     }))
 }
@@ -105,6 +136,7 @@ fun Browser.setKeyMode(target: KeyRing.Mode, changed: () -> Unit) {
     guardKeys {
         if (target.usesPassword) newPassword(T.keysPasswordNew) { ring.setMode(target, it) }
         else keyWork({ ring.setMode(target, null) }) { e ->
+            if (e == null) PickerSession.revoke()
             toast(e ?: T.keysApplied)
             changed()
         }
@@ -120,7 +152,7 @@ fun Browser.setCipher(c: Cipher256, changed: () -> Unit) {
         prefs.edit { putInt(Secure.PREF_CIPHER, c.id) }
         changed()
         toast(T.keysCipherWorking)
-        recryptAll(c) { e, _ -> toast(e ?: T.keysApplied) }
+        recryptAll(c) { e, complete -> toast(e ?: if (complete) T.keysApplied else T.keysCipherIncomplete) }
     }
 }
 
@@ -128,17 +160,21 @@ fun Browser.setCipher(c: Cipher256, changed: () -> Unit) {
 // history logs and the key ring's password boxes. Each store survives a stop on its own. complete: nothing is left in
 // another cipher.
 private fun Browser.recryptAll(c: Cipher256, done: (error: String?, complete: Boolean) -> Unit) {
-    mediaVault.recrypt(c) {
-        var left = true
+    mediaVault.recrypt(c) { failure ->
+        var complete = false
         keyWork({
             kotlinx.coroutines.runBlocking { vault.io { recrypt() } }
+            dev.antite.browser.data.PageProxies.recrypt(prefs, activity)
             categoryKeys.rewrap()
-            history.recrypt()
-            store.recrypt()
-            recryptPages()
+            val historyDone = history.recrypt()
+            val tabsDone = store.recrypt(tabNames())
+            val pagesDone = recryptPages()
             if (ring.needsRewrap()) ring.rewrap()
-            left = !mediaVault.opened || mediaVault.waitsForCipher(c)
-        }) { e -> done(e, e == null && !left) }
+            complete = historyDone && tabsDone && pagesDone && mediaVault.opened && !mediaVault.waitsForCipher(c)
+        }) { e ->
+            val error = e ?: failure?.let { T.keysFailed(reason = it.message ?: it.javaClass.simpleName) }
+            done(error, error == null && complete)
+        }
     }
 }
 
@@ -157,6 +193,6 @@ fun Browser.moveCipher() {
     recryptAll(Secure.cipher(activity)) { e, complete ->
         cipherMoving = false
         if (complete) prefs.edit { putBoolean(CIPHER_MOVED, true) }
-        else Log.w("Antite", "cipher move not finished: ${e ?: "vault files left"}")
+        else Log.w("Antite", "cipher move not finished: ${e ?: "protected data left"}")
     }
 }

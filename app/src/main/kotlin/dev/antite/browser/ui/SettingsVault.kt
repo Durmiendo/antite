@@ -10,6 +10,7 @@ import dev.antite.browser.LockedStart
 import dev.antite.browser.FormField
 import dev.antite.browser.changePassword
 import dev.antite.browser.data.Options
+import dev.antite.browser.data.PickerSession
 import dev.antite.browser.data.Secure
 import dev.antite.browser.l10n.T
 import dev.antite.browser.ring
@@ -40,12 +41,20 @@ internal fun vaultSettingsPage(b: Browser) = SettingsPage(T.vaultTitle) { nav ->
             T.vaultLockAfter(minutes = it)
         })
     infoToggle(b, T.vaultDeleteOriginal, T.vaultDeleteOriginalSummary, "vaultDeleteOriginal", true)
+    toggle(b, T.vaultWrap, null, "vaultWrap", true, false)
+    item(key = "toggle:vaultPicker") {
+        SwitchRow(T.vaultPicker, T.vaultPickerInfo, b.prefs.bool(PickerSession.PREF, false)) { enabled ->
+            b.prefs.edit { putBoolean(PickerSession.PREF, enabled) }
+            if (!enabled) PickerSession.revoke()
+            PickerSession.notify(b.activity)
+        }
+    }
     toggle(b, T.vaultInMenu, null, "vaultInMenu", true, false)
 }
 
 internal fun keysSummary(b: Browser) = "${cipherName(Secure.cipher(b.activity))} · ${modeName(b.ring.mode)}"
 
-private fun modeName(m: KeyRing.Mode) = when (m) {
+internal fun modeName(m: KeyRing.Mode) = when (m) {
     KeyRing.Mode.DEVICE -> T.keysModeDevice
     KeyRing.Mode.PASSWORD -> T.keysModePassword
     KeyRing.Mode.BOTH -> T.keysModeBoth
@@ -125,7 +134,7 @@ internal fun keysPage(b: Browser) = SettingsPage(T.keysTitle) { nav ->
                 nav.push(T.keysCipher) { n ->
                     RadioPage(b, n, T.keysCipher, all.map { cipherName(it) }, { all.indexOf(Secure.cipher(b.activity)) }) { i ->
                         n.pop {}
-                        if (all[i] != Secure.cipher(b.activity)) b.setCipher(all[i]) { Secure.revision.intValue++ }
+                        b.setCipher(all[i]) { Secure.revision.intValue++ }
                     }
                 }
             })

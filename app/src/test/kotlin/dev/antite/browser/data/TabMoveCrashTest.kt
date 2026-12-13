@@ -27,6 +27,51 @@ class TabMoveCrashTest {
     private fun writer(disk: CrashDisk, key: CoreKey) = TabWrites(disk, dir, { key }, { Cipher256.XCHACHA }, { _, _ -> })
 
     @Test
+    fun categoryReleasePublishesPinsAndTabsTogether() = CoreKey.random().use { key ->
+        fun pins(disk: CrashDisk) = NtpStore(CategoryFiles(disk, root, { key }, { Cipher256.XCHACHA }))
+        Crashes.everywhere(
+            setup = { disk ->
+                pins(disk).add("work", "https://example.com/", "Keep")
+                assertTrue(writer(disk, key).save(listOf(snapshot("work", id)), mapOf(id to "work"), id) {})
+            },
+            action = { disk, _ ->
+                val writer = writer(disk, key)
+                writer.remember("work", setOf(id))
+                val jobs = listOf(snapshot("work", id), TabWrites.Snapshot("-", emptySet(), emptyList()))
+                assertTrue(writer.save(jobs, mapOf(id to "work"), id, names.toSet(), TabStore.Removal("work", pins(disk)) { true }) {})
+            },
+            check = { disk, _, finished, where ->
+                val loaded = TabStore(disk, root, { key }, { Cipher256.XCHACHA }, warn = { m, e -> throw AssertionError(m, e) }).load(names)
+                val category = HistoryStore.nameOf(loaded.tabs.single().tab.category)
+                assertEquals(where, listOf("Keep"), pins(disk).pins(listOf(category)).map { it.title })
+                assertEquals(where, 1, pins(disk).pins(names).size)
+                if (finished) assertEquals(where, "-", category)
+            },
+        )
+    }
+
+    @Test
+    fun failedPinWriteAndLockDuringRemovalKeepBothDocumentsInTheirCategory() = CoreKey.random().use { key ->
+        val disk = CrashDisk()
+        val files = CategoryFiles(disk, root, { key }, { Cipher256.XCHACHA })
+        val pins = NtpStore(files)
+        pins.add("work", "https://example.com/", "Keep")
+        val writer = writer(disk, key)
+        val jobs = listOf(snapshot("work", id), TabWrites.Snapshot("-", emptySet(), emptyList()))
+        val targets = mapOf(id to "work")
+        assertTrue(writer.save(jobs, targets, id) {})
+        val blocker = File(dir, "-.ntp.next.tmp")
+        disk.mkdirs(blocker)
+        assertFalse(writer.save(jobs, targets, id, names.toSet(), TabStore.Removal("work", pins) { true }) {})
+        disk.delete(blocker)
+        assertFalse(writer.save(jobs, targets, id, names.toSet(), TabStore.Removal("work", pins) { false }) {})
+        val loaded = TabStore(disk, root, { key }, { Cipher256.XCHACHA }).load(names)
+        assertEquals(CategoryId("work"), loaded.tabs.single().tab.category)
+        assertTrue(pins.pins(listOf("-")).isEmpty())
+        assertEquals("Keep", pins.pins(listOf("work")).single().title)
+    }
+
+    @Test
     fun ordinaryWriteReportsFailureAndKeepsThePreviousSnapshot() = CoreKey.random().use { key ->
         val disk = CrashDisk()
         val writer = writer(disk, key)

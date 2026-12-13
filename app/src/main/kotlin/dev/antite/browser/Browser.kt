@@ -5,7 +5,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.LayoutCoordinates
 import android.content.Intent
 import android.graphics.Bitmap
-import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -45,7 +44,6 @@ import dev.antite.browser.service.AutofillBridge
 import dev.antite.browser.service.Downloads
 import dev.antite.browser.service.MediaPlayback
 import dev.antite.browser.service.WebNotifications
-import dev.antite.browser.transfer.TransferActivity
 import dev.antite.browser.ui.Motion
 import dev.antite.engine.Engine
 import dev.antite.engine.EngineTab
@@ -86,19 +84,21 @@ class Browser(val activity: MainActivity, val engine: Engine) {
     internal val store = createTabStore()
     internal val tabFiles = CategoryFiles(Secure.disk(activity), activity.filesDir, { categoryKeys.key(it) }, { Secure.cipher(activity) })
     val icons = IconCache(activity, engine, tabFiles) { prefs.bool("siteIcons", true) }
-    val closedTabs = ClosedTabs(tabFiles)
+    val containers = Containers(prefs)
+    val closedTabs = ClosedTabs(tabFiles, containers::deleted)
     val ntp = NtpStore(tabFiles)
     val downloads = Downloads(this)
     val engineNews = EngineNews(this)
     internal val media = MediaPlayback(activity)
     internal val main = Handler(Looper.getMainLooper())
     private val saveTask = Runnable { saveNow() }
+    internal var saveRevision = 0L
+    internal var leaving = false
 
     val tabs = mutableStateListOf<Tab>()
     var current by mutableStateOf<Tab?>(null)
         internal set
     val mediaVault = MediaVault.get(activity)
-    val containers = Containers(prefs)
 
     var overlay by mutableStateOf(Overlay.NONE)
     var libraryKind by mutableStateOf(LibraryKind.HISTORY)
@@ -157,9 +157,8 @@ class Browser(val activity: MainActivity, val engine: Engine) {
     var suggestFill by mutableStateOf<String?>(null)
     var ntpRevision by mutableStateOf(0)
     internal val deletingCategories = HashSet<CategoryId>()
-    internal var ntpContent by mutableStateOf<NtpContent?>(null)
+    internal var storageScreens by mutableIntStateOf(0)
     var extensionPopup by mutableStateOf<EngineTab?>(null)
-
     // The scroll of the current tab's page: pull to refresh may start only when the page is at the top.
     var pageScrollY by mutableIntStateOf(0)
     // The tab whose reload pull to refresh started; the spinner is shown over it until the page finishes loading.
@@ -183,7 +182,7 @@ class Browser(val activity: MainActivity, val engine: Engine) {
         perms.wipeLegacyOnce()
         applyEngineSettings()
         EngineUpdates.schedule(activity)
-        engine.setAutofillStore(AutofillBridge(vault, activity.lifecycleScope) { then, cancelled -> unlockSecrets(T.keysUnlock, then, cancelled) })
+        engine.setAutofillStore(AutofillBridge(vault, activity.lifecycleScope, { toast(T.autofillSaveFailed) }) { then, cancelled -> unlockSecrets(T.keysUnlock, then, cancelled) })
         engine.setNotificationHandler(WebNotifications(activity))
         engine.extensions?.let { ext ->
             ext.ensureInstalled(UBO_ID, UBO_URL)
@@ -260,7 +259,7 @@ class Browser(val activity: MainActivity, val engine: Engine) {
         val idx = if (parent != null) tabs.indexOf(parent) + 1 else tabs.size
         tabs.add(idx.coerceIn(0, tabs.size), t)
         if (select) switchTo(t) else {
-            ensureSession(t)
+            ensureSession(t).setActive(false)
             trimSessions()
         }
         scheduleSave()
@@ -311,13 +310,11 @@ class Browser(val activity: MainActivity, val engine: Engine) {
     }
 
     private fun trimSessions() {
-        val live = tabs.filter { it.live && !it.incognito && it !== current }.sortedBy { it.lastUsed }
-        val max = prefs.pick("liveTabs", Options.liveTabs, 2, Options.customLiveTabs)
-        if (live.size < max) return
-        for (t in live.take(live.size - max + 1)) {
-            t.engineTab?.close()
-            t.engineTab = null
-        }
+        val limit = prefs.pick("liveTabs", Options.liveTabs, 2, Options.customLiveTabs)
+        val live = tabs.filter { it.live && !it.incognito }
+        if (live.size <= limit) return
+        live.filter { it !== current && !media.playing(it.id) }.sortedBy { it.lastUsed }
+            .take(live.size - limit).forEach { it.releaseSession() }
     }
 
     fun closeTab(t: Tab) {
@@ -326,15 +323,15 @@ class Browser(val activity: MainActivity, val engine: Engine) {
         tabs.removeAt(i)
         if (pullRefreshTab === t) pullRefreshTab = null
         if (t === current) engineView?.show(null)
-        t.engineTab?.close()
-        t.engineTab = null
+        t.releaseSession()
         store.deleteThumb(t)
-        if (!t.incognito && !Urls.isBlank(t.url)) {
+        if (!t.incognito && !containers.deleted(t.container) && !Urls.isBlank(t.url)) {
             val url = t.url
             val title = t.title
             val state = t.state
             val category = t.category
-            activity.lifecycleScope.launch { catching { db.io { closedTabs.add(category, url, title, state) } }.onFailure { Log.w("Antite", "closed tab not saved", it); toast(T.libraryChangeFailed) } }
+            val container = t.container
+            activity.lifecycleScope.launch { catching { db.io { closedTabs.add(category, url, title, state, container) } }.onFailure { Log.w("Antite", "closed tab not saved", it); toast(T.libraryChangeFailed) } }
         }
         if (t === current) {
             current = null
@@ -355,21 +352,24 @@ class Browser(val activity: MainActivity, val engine: Engine) {
     }
 
     fun scheduleSave() {
+        saveRevision++
         main.removeCallbacks(saveTask)
         main.postDelayed(saveTask, 1500)
     }
 
-    fun saveNow(required: Set<String> = emptySet()): Deferred<Boolean> {
+    fun saveNow(required: Set<String> = emptySet(), forLock: Boolean = false): Deferred<Boolean> {
+        saveRevision++
         main.removeCallbacks(saveTask)
-        return store.save(tabs, current, lastToKeep(), categoryToRemember(), required)
+        return store.save(tabs, current, lastToKeep(), categoryToRemember(), required, forLock)
     }
 
     fun captureThumb(t: Tab?) {
         if (t == null || t !== current || overlay == Overlay.SWITCHER) return
         if (t.engineTab == null || restoreCover === t || categoryLocked(t.category)) return
-        val generation = t.sessionGeneration
+        t.invalidatePreview()
+        val generation = t.previewRevision
         engineView?.capture { b ->
-            if (b == null || t !== current || generation != t.sessionGeneration || categoryLocked(t.category)) return@capture
+            if (b == null || t !== current || generation != t.previewRevision || categoryLocked(t.category)) return@capture
             t.thumb = Bitmap.createScaledBitmap(b, maxOf(1, b.width / 3), maxOf(1, b.height / 3), true)
             store.saveThumb(t)
         }
@@ -387,8 +387,7 @@ class Browser(val activity: MainActivity, val engine: Engine) {
         val again = onScreen && t.lastCrashAt != 0L && now - t.lastCrashAt < CRASH_LOOP_MS
         if (onScreen) t.lastCrashAt = now
         if (t === current) engineView?.show(null)
-        t.engineTab?.close()
-        t.engineTab = null
+        t.releaseSession()
         if (t !== current) return
         if (!state.isAtLeast(Lifecycle.State.STARTED)) {
             restoreOnReturn = t
@@ -416,19 +415,10 @@ class Browser(val activity: MainActivity, val engine: Engine) {
 
     fun exitApp() {
         captureThumb(current)
-        saveNow()
-        store.flush()
-        activity.finishAndRemoveTask()
-        main.postDelayed({ System.exit(0) }, 300)
-    }
-
-    fun startTransfer(export: Boolean, uri: Uri, password: CharArray) {
-        captureThumb(current)
-        saveNow()
-        store.flush()
-        activity.startActivity(TransferActivity.intent(activity, export, uri, password))
-        password.fill(' ')
-        main.postDelayed({ System.exit(0) }, 300)
+        saveBeforeLeaving {
+            activity.finishAndRemoveTask()
+            main.postDelayed({ System.exit(0) }, 300)
+        }
     }
 
     fun onStop() {
@@ -476,10 +466,10 @@ class Browser(val activity: MainActivity, val engine: Engine) {
     // Its tabs are closed and its site data is wiped: nothing of the container is left.
     fun deleteContainer(c: TabContainer) {
         if (categories.loadError != null) return toast(categoryStorageError())
+        containers.delete(c)
         tabs.filter { it.container == c.id }.forEach(::closeTab)
         categories.list.filter { it.container == c.id }.forEach { it.container = null }
         categories.save()
-        containers.delete(c)
         engine.storage.clearContainer(c.id.value) {}
     }
 

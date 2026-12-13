@@ -7,6 +7,8 @@ import dev.antite.keys.CoreKey
 import dev.antite.keys.Disk
 import dev.antite.keys.deleteDurably
 import dev.antite.keys.SealedFile
+import dev.antite.keys.renameDurably
+import dev.antite.keys.replace
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
@@ -22,7 +24,42 @@ class CategoryFiles(
 ) {
     private val dir = File(filesDir, "tabs")
 
-    private fun file(name: String, kind: String) = File(dir, "$name.$kind")
+    companion object {
+        private const val PENDING = ".ntp.move"
+        private const val COMMIT = ".pins-commit"
+
+        internal fun recoverPins(disk: Disk, dir: File) {
+            val marker = File(dir, COMMIT)
+            if (!disk.exists(marker)) return
+            for (file in disk.list(dir)) {
+                if (file.name.endsWith(PENDING)) disk.renameDurably(file, File(dir, file.name.removeSuffix(".move")))
+            }
+            disk.deleteDurably(marker)
+        }
+    }
+
+    @Synchronized
+    internal fun movePins(docs: Map<String, JSONObject>) {
+        recoverPins(disk, dir)
+        for (f in disk.list(dir)) if (f.name.endsWith(PENDING)) disk.deleteDurably(f)
+        for ((name, doc) in docs) {
+            val k = key(name) ?: throw IOException("start page category locked")
+            file(name, "ntp")
+            SealedFile(disk, File(dir, name + PENDING), aad(name, "ntp")).write(k, cipher(), doc.toString().toByteArray())
+        }
+        disk.replace(File(dir, COMMIT), byteArrayOf(1))
+        recoverPins(disk, dir)
+    }
+
+    @Synchronized
+    private fun file(name: String, kind: String): File {
+        if (kind == "ntp" && TabWrites.pendingPins(disk, dir, name)) {
+            throw IOException("category removal needs recovery")
+        }
+        if (kind == "ntp") recoverPins(disk, dir)
+        return File(dir, "$name.$kind")
+    }
+
     private fun pieceDir(name: String, kind: String) = File(File(dir, name), kind)
     private fun aad(name: String, kind: String) = "$kind/$name".toByteArray()
 
@@ -83,10 +120,15 @@ class CategoryFiles(
     }
 
     // Documents of every kind sealed with another cipher than the current one, sealed again; pieces too.
-    fun recrypt(names: Collection<String>, kinds: Collection<String>) {
+    fun recrypt(names: Collection<String>, kinds: Collection<String>): Boolean {
         val target = cipher()
+        var complete = true
         for (name in names) {
-            val k = key(name) ?: continue
+            val k = key(name)
+            if (k == null) {
+                if (kinds.any { disk.exists(file(name, it)) || pieces(name, it).isNotEmpty() }) complete = false
+                continue
+            }
             for (kind in kinds) {
                 val f = file(name, kind)
                 if (disk.exists(f)) SealedFile(disk, f, aad(name, kind)).recrypt(k, target)
@@ -96,5 +138,6 @@ class CategoryFiles(
                 }
             }
         }
+        return complete
     }
 }

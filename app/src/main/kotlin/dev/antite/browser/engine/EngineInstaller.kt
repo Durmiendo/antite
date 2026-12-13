@@ -140,6 +140,7 @@ internal fun InputStream.readPrefix(length: Int): ByteArray {
 fun downloadVerified(fetcher: Fetcher, a: Artifact, to: File, progress: (Long) -> Unit): File {
     var last: Exception? = null
     for (url in a.urls) {
+        var reporting = false
         try {
             val digest = MessageDigest.getInstance("SHA-256")
             var count = 0L
@@ -153,7 +154,9 @@ fun downloadVerified(fetcher: Fetcher, a: Artifact, to: File, progress: (Long) -
                         if (count > a.size) throw IOException("$url is larger than expected")
                         digest.update(buf, 0, n)
                         out.write(buf, 0, n)
+                        reporting = true
                         progress(count)
+                        reporting = false
                     }
                 }
             }
@@ -163,6 +166,7 @@ fun downloadVerified(fetcher: Fetcher, a: Artifact, to: File, progress: (Long) -
         } catch (e: Exception) {
             last = e
             to.delete()
+            if (reporting) throw e
         }
     }
     throw last ?: IOException("no download address")

@@ -171,9 +171,11 @@ class KeyRing(
     fun <R> withKey(domain: KeyDomain, block: (CoreKey) -> R): R = block(key(domain))
 
     @Synchronized
-    fun unlock(password: ByteArray) {
+    fun unlock(password: ByteArray, verifyOnly: Boolean = false) {
         try {
+            if (verifyOnly && !mode.usesPassword) throw LockedException()
             val k = PasswordRecord.open(kdf, password, read(passwordFile))
+            if (verifyOnly) return k.close()
             kek?.close()
             kek = k
         } finally {
@@ -294,6 +296,7 @@ class KeyRing(
     // the new key is stored aside first, so a stop in the middle leaves both keys for recover().
     @Synchronized
     fun rotate(domain: KeyDomain, rewrite: (old: CoreKey, new: CoreKey) -> Unit) {
+        if (disk.exists(nextFile(domain))) throw IOException("key rotation needs recovery")
         val old = key(domain)
         val current = read(domainFile(domain))
         val m = Mode.of(current.getInt("mode"))
@@ -312,7 +315,6 @@ class KeyRing(
         keys[domain] = fresh
     }
 
-    // After a stop inside rotate(): works() tells whether the data is already under the new key.
     @Synchronized
     fun recover(domain: KeyDomain, works: (CoreKey) -> Boolean) {
         val next = nextFile(domain).takeIf { disk.exists(it) } ?: return
@@ -326,6 +328,7 @@ class KeyRing(
             keys[domain] = k
         } else {
             k?.close()
+            if (!works(key(domain))) return
             destroy(domain, o)
             disk.deleteDurably(next)
         }

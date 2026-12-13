@@ -13,7 +13,6 @@ import androidx.compose.ui.Modifier
 import dev.antite.browser.Browser
 import dev.antite.browser.data.CategoryId
 import dev.antite.browser.data.Tab
-import dev.antite.browser.l10n.T
 import dev.antite.browser.selectNtpCategory
 import kotlinx.coroutines.launch
 
@@ -37,10 +36,6 @@ internal fun NewTabPager(b: Browser, tab: Tab, modifier: Modifier) {
     }
     HorizontalPager(pager, modifier, key = { pages.getOrNull(it)?.value ?: "-" }) { i ->
         val category = pages.getOrElse(i) { return@HorizontalPager }
-        if (category == tab.category && !b.categoryLocked(category)) {
-            NewTabPage(b, tab, category, Modifier.fillMaxSize())
-        } else {
-            Header(b.categories.byId(category)?.name ?: T.tabsUnsorted)
-        }
+        NewTabPage(b, tab, category, Modifier.fillMaxSize())
     }
 }

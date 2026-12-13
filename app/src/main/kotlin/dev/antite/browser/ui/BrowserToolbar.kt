@@ -111,7 +111,7 @@ internal fun Toolbar(b: Browser, modifier: Modifier) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (!b.urlFocused) {
-                    Box(Modifier.size(36.dp).clickable { b.pageInfo() }, contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(40.dp).semantics { contentDescription = T.menuPageInfo }.clickable { b.pageInfo() }, contentAlignment = Alignment.Center) {
                         Ico(if (inc) R.drawable.ic_incognito else R.drawable.ic_tune, size = 20)
                     }
                 }

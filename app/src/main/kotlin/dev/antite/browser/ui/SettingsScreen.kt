@@ -218,8 +218,9 @@ internal fun LazyListScope.categories(b: Browser, nav: Nav) {
     page(b, nav, tabsPage(b), T.settingsTabsSummary, R.drawable.ic_tab)
     page(b, nav, securityPage(b), T.settingsSecuritySummary, R.drawable.ic_shield_lock)
     page(b, nav, privacyPage(b), T.settingsPrivacySummary, R.drawable.ic_incognito)
+    nav(nav, T.settingsStorage, T.settingsStorageSummary, R.drawable.ic_database) { StoragePage(b, it) }
     page(b, nav, autofillPage(b), T.settingsCatAutofillSummary, R.drawable.ic_key)
-    nav(nav, T.settingsLanguages, T.settingsLanguagesSummary, R.drawable.ic_translate) { LanguagesPage(b, it) }
+    nav(nav, T.settingsLanguages, if (b.translation == null) T.languagesSites else T.settingsLanguagesSummary, R.drawable.ic_translate) { LanguagesPage(b, it) }
     page(b, nav, downloadsPage(b), when (b.prefs.int("dlTarget", 0)) {
         Downloads.TARGET_VAULT -> T.dlTargetVault
         Downloads.TARGET_ASK -> T.dlTargetAsk

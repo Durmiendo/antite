@@ -159,10 +159,15 @@ class Db private constructor(context: Context) : SQLiteOpenHelper(context, "anti
         "SELECT id, uri, name, created, status || '|' || IFNULL(mime,'') || '|' || IFNULL(source,'') || '|' || IFNULL(size,-1) || '|' || IFNULL(failure,''), category FROM downloads", "created", filter, 1000,
     )
 
-    fun clearDownloads(categories: Set<CategoryId>) {
+    fun clearDownloads(categories: Set<CategoryId>, known: Set<CategoryId>? = null) {
         val ids = categories.map { it.value }.toTypedArray()
         val allowed = if (ids.isEmpty()) "" else " OR category IN (${ids.joinToString(",") { "?" }})"
-        writableDatabase.delete("downloads", "category IS NULL$allowed", ids)
+        val unknown = when {
+            known == null -> ""
+            known.isEmpty() -> " OR 1"
+            else -> " OR category NOT IN (${known.joinToString(",") { "?" }})"
+        }
+        writableDatabase.delete("downloads", "category IS NULL$allowed$unknown", ids + known.orEmpty().map { it.value })
     }
 
     fun deleteDownload(id: Long) {

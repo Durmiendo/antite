@@ -15,16 +15,22 @@ import kotlinx.coroutines.launch
 class AutofillBridge(
     private val vault: Vault,
     private val scope: CoroutineScope,
+    private val failed: () -> Unit,
     private val unlock: (then: () -> Unit, cancelled: () -> Unit) -> Unit,
 ) : AutofillStore {
-    private fun <T> run(empty: T, done: (T) -> Unit, block: Vault.() -> T) {
-        scope.launch {
-            try {
-                done(vault.io(block))
-            } catch (e: KeyRing.LockedException) {
-                unlock({ scope.launch { done(catching { vault.io(block) }.getOrDefault(empty)) } }, { done(empty) })
+    private fun <T> run(empty: T, done: (T) -> Unit, writing: Boolean = false, block: Vault.() -> T) {
+        fun attempt(retry: Boolean) {
+            scope.launch {
+                val result = catching { vault.io(block) }
+                if (retry && result.exceptionOrNull() is KeyRing.LockedException) {
+                    unlock({ attempt(false) }, { done(empty) })
+                } else {
+                    if (writing && result.isFailure) failed()
+                    done(result.getOrDefault(empty))
+                }
             }
         }
+        attempt(true)
     }
 
     override fun logins(domain: String, done: (List<Login>) -> Unit) = run(emptyList(), done) { loginsFor(domain) }
@@ -33,13 +39,13 @@ class AutofillBridge(
 
     override fun addresses(done: (List<Address>) -> Unit) = run(emptyList(), done) { addresses() }
 
-    override fun saveLogin(login: Login) = run(Unit, {}) { saveLogin(login) }
+    override fun saveLogin(login: Login) = run(Unit, {}, writing = true) { saveLogin(login) }
 
-    override fun saveCard(card: Card) = run(Unit, {}) { saveCard(card) }
+    override fun saveCard(card: Card) = run(Unit, {}, writing = true) { saveCard(card) }
 
-    override fun saveAddress(address: Address) = run(Unit, {}) { saveAddress(address) }
+    override fun saveAddress(address: Address) = run(Unit, {}, writing = true) { saveAddress(address) }
 
     override fun loginUsed(login: Login) {
-        scope.launch { vault.io { loginUsed(login.guid) } }
+        run(Unit, {}, writing = true) { loginUsed(login.guid) }
     }
 }

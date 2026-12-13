@@ -32,7 +32,7 @@ class DownloadOutputTest {
     private val target = Uri.parse("content://media/external/downloads/1")
     private val bytes = byteArrayOf(1, 2, 3)
 
-    private fun withOutput(publish: Int, test: (ContextWrapper, File) -> Unit) {
+    private fun withOutput(publish: Int, remove: Boolean = true, test: (ContextWrapper, File) -> Unit) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val file = File.createTempFile("download-test", ".bin", app.cacheDir)
         try {
@@ -42,7 +42,7 @@ class DownloadOutputTest {
                 override fun insert(uri: Uri, values: ContentValues?) = target
                 override fun openFile(uri: Uri, mode: String) = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_WRITE_ONLY)
                 override fun update(uri: Uri, values: ContentValues?, selection: String?, args: Array<out String>?) = publish
-                override fun delete(uri: Uri, selection: String?, args: Array<out String>?) = if (file.delete()) 1 else 0
+                override fun delete(uri: Uri, selection: String?, args: Array<out String>?) = if (remove && file.delete()) 1 else 0
                 override fun query(uri: Uri, projection: Array<out String>?, selection: String?,
                                    args: Array<out String>?, sort: String?): Cursor? = null
             }
@@ -70,6 +70,29 @@ class DownloadOutputTest {
         assertFalse(file.exists())
         assertEquals(DownloadService.FAILED, result.status)
         assertEquals(DownloadOutput.Stage.LENGTH, (result.error as DownloadOutput.Failure).stage)
+    }
+
+    @Test
+    fun incompleteDocumentAtChosenLocationIsRemoved() = withOutput(publish = 1) { context, file ->
+        val output = DownloadOutput(context) { _, _, _ -> }
+        val incomplete = DownloadService.Task(1L, "example.bin", "application/octet-stream", 4, target, bytes.inputStream())
+        val result = output.finish(incomplete)
+        assertFalse(file.exists())
+        assertEquals(DownloadService.FAILED, result.status)
+        assertEquals(DownloadOutput.Stage.LENGTH, (result.error as DownloadOutput.Failure).stage)
+    }
+
+    @Test
+    fun aProviderThatKeepsAnIncompleteDocumentIsReported() = withOutput(publish = 1, remove = false) { context, file ->
+        val output = DownloadOutput(context) { task, uri, status ->
+            assertNull(uri)
+            assertEquals(DownloadService.FAILED, status)
+            assertEquals(DownloadOutput.Stage.PARTIAL_FILE.name, DownloadOutput.code(task.error))
+        }
+        val incomplete = DownloadService.Task(1L, "example.bin", "application/octet-stream", 4, target, bytes.inputStream())
+        val result = output.finish(incomplete)
+        assertArrayEquals(bytes, file.readBytes())
+        assertEquals(DownloadOutput.Stage.PARTIAL_FILE, (result.error as DownloadOutput.Failure).stage)
     }
 
     @Test

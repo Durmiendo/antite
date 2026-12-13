@@ -25,6 +25,7 @@ class Tab(val id: TabId, val incognito: Boolean) {
     var restoredFrom: Long? = null
     var thumb by mutableStateOf<Bitmap?>(null)
     var thumbRequested = false
+    internal var previewRevision = 0
     var parentId: TabId? = null
     var lastUsed = 0L
     var lastCrashAt = 0L

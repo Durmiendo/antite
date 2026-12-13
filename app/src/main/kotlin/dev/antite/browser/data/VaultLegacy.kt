@@ -30,7 +30,8 @@ internal fun VaultCore.moveOver(done: (VaultFileId) -> Unit): Boolean {
     if (allKeysSaved) disk.deleteDurably(v1Index)
     for (item in v1) {
         if (synchronized(fileKeys) { item.id !in fileKeys }) continue
-        catching { VaultFile.upgradeHeader(disk, file(item)) }.onFailure { warn("vault file ${item.id} header not upgraded", it) }
+        if (catching { verifiedSize(item); VaultFile.upgradeHeader(disk, file(item)) }
+                .onFailure { warn("vault file ${item.id} header not upgraded", it) }.isFailure) continue
         done(item.id)
     }
     for (item in items) {
@@ -39,24 +40,29 @@ internal fun VaultCore.moveOver(done: (VaultFileId) -> Unit): Boolean {
         // Its key in the index means its encrypted copy is complete: what is left is the wiping, cut short, of a
         // copy that may be half zeros by now and must not be encrypted again over the good one.
         if (synchronized(fileKeys) { item.id in fileKeys } && disk.exists(file(item))) {
-            catching { VaultFile.wipe(disk, old) }.onFailure { warn("vault file ${item.id} left open", it) }
-            done(item.id)
+            if (catching { verifiedSize(item); VaultFile.wipe(disk, old) }
+                    .onFailure { warn("vault file ${item.id} left open", it) }.isSuccess) done(item.id)
             continue
         }
         var saved = false
-        catching {
+        val completed = catching {
             val tmp = File(dir, "${item.id}.enc.tmp")
-            val key = newKey(item)
-            disk.input(old).use { input -> VaultFile.writer(disk.output(tmp, sync = true), cipher(), key).use { input.copyTo(it) } }
+            disk.input(old).use { input ->
+                newKey(item).use { key ->
+                    VaultFile.writer(disk.output(tmp, sync = true), cipher(), key).use { input.copyTo(it) }
+                }
+            }
             disk.renameDurably(tmp, file(item))
+            verifiedSize(item)
             save()
             saved = true
             VaultFile.wipe(disk, old)
         }.onFailure {
             if (!saved) synchronized(fileKeys) { fileKeys.remove(item.id) }
             warn("vault file ${item.id} not encrypted", it)
-        }
-        done(item.id)
+        }.isSuccess
+        if (completed) done(item.id)
     }
-    return !disk.exists(v1Index) && items.none { catching { VaultFile.head(disk, file(it)).version == 1 }.getOrDefault(false) }
+    return !disk.exists(v1Index) && items.none { disk.exists(oldFile(it)) ||
+        catching { VaultFile.head(disk, file(it)).version == 1 }.getOrDefault(false) }
 }

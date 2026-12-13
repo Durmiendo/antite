@@ -9,7 +9,7 @@ import dev.antite.engine.PermissionStore
 import dev.antite.engine.PermissionValue
 import dev.antite.engine.SitePermission
 
-class SitePerms(private val sites: SharedPreferences, private val prefs: Prefs, private val store: PermissionStore) {
+class SitePerms(private val sites: SharedPreferences, private val prefs: Prefs, private val store: PermissionStore) : SiteDefaults(prefs) {
     constructor(context: Context, prefs: Prefs, engine: Engine) :
         this(context.getSharedPreferences("siteperms", Context.MODE_PRIVATE), prefs, engine.permissions)
 
@@ -87,23 +87,7 @@ class SitePerms(private val sites: SharedPreferences, private val prefs: Prefs, 
         }
     }
 
-    fun defaultIndex(c: Cat): Int = prefs.int("cat_${c.key}", c.def).coerceIn(0, c.values.lastIndex)
-
-    fun defaultValue(c: Cat): Int = c.values[defaultIndex(c)]
-
     fun setDefaultIndex(c: Cat, index: Int) = prefs.edit { putInt("cat_${c.key}", index) }
-
-    fun engineDefaults(): Map<SitePermission, PermissionDefault> = buildMap {
-        for (c in ALL) {
-            if (c == AUTOPLAY) continue
-            val d = when (defaultValue(c)) {
-                ALLOW -> PermissionDefault.ALLOW
-                BLOCK -> PermissionDefault.BLOCK
-                else -> PermissionDefault.ASK
-            }
-            c.engineKinds.forEach { put(it, d) }
-        }
-    }
 
     fun exception(c: Cat, host: String?): Int {
         prefs.revision.intValue
@@ -169,6 +153,24 @@ class SitePerms(private val sites: SharedPreferences, private val prefs: Prefs, 
             ALLOW -> T.permAllow
             BLOCK -> T.permBlock
             else -> T.permAsk
+        }
+    }
+}
+
+open class SiteDefaults(private val preferences: Prefs) {
+    fun defaultIndex(c: SitePerms.Cat): Int = preferences.int("cat_${c.key}", c.def).coerceIn(0, c.values.lastIndex)
+
+    fun defaultValue(c: SitePerms.Cat): Int = c.values[defaultIndex(c)]
+
+    fun engineDefaults(): Map<SitePermission, PermissionDefault> = buildMap {
+        for (c in SitePerms.ALL) {
+            if (c == SitePerms.AUTOPLAY) continue
+            val d = when (defaultValue(c)) {
+                SitePerms.ALLOW -> PermissionDefault.ALLOW
+                SitePerms.BLOCK -> PermissionDefault.BLOCK
+                else -> PermissionDefault.ASK
+            }
+            c.engineKinds.forEach { put(it, d) }
         }
     }
 }

@@ -116,10 +116,7 @@ def main():
         time.sleep(2)
         open_vault(d)
         if d.find(FOLDER, exact=True) is not None:
-            x, y = d.center(d.find(FOLDER, exact=True))
-            d.shell(f"input swipe {x} {y} {x} {y} 900")
-            time.sleep(1)
-            d.tap("Удалить папку", exact=True)
+            file_action(d, FOLDER, "Удалить")
             d.tap("Удалить", exact=True)
             time.sleep(1)
         for name in (picture, note):

@@ -19,6 +19,21 @@ class BackupPasswordCheckTest {
     private fun derive(password: ByteArray, salt: ByteArray): CoreKey =
         CoreKey.import(MessageDigest.getInstance("SHA-512").digest(password + salt))
 
+    @Test
+    fun acceptsLiteralAndNormalizedSyllables() {
+        val phrase = dev.antite.keys.SyllablePhrase.generate(12)
+        val typed = phrase.joinToString("-").uppercase()
+        val kdf = KeyRing.Kdf { bytes, salt, _ -> derive(bytes, salt) }
+        for (original in listOf(typed, phrase.joinToString(" "))) {
+            val out = ByteArrayOutputStream()
+            BackupCipher.encrypt(out, original.toCharArray(), kdf).use { it.write(42) }
+            var attempts = 0
+            val accepted = verifiedPassword(typed, kdf) { attempts++; ByteArrayInputStream(out.toByteArray()) }
+            assertTrue(original.toCharArray().contentEquals(accepted))
+            org.junit.Assert.assertEquals(if (original == typed) 1 else 2, attempts)
+        }
+    }
+
     private fun backup(): ByteArray {
         val out = ByteArrayOutputStream()
         BackupCipher.encrypt(out, "right".toCharArray(), KeyRing.Kdf { bytes, salt, _ -> derive(bytes, salt) }).use { it.write(42) }

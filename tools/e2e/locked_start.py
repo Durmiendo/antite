@@ -1,5 +1,5 @@
 """With a password on the key ring the tabs are under it: on entry the browser shows what "При входе" says - the
-password (default), the last tab outside locked categories, or a new tab in "Все".
+password (default), the last tab outside locked categories, or a new uncategorized tab.
 
 Usage: python3 -I tools/e2e/locked_start.py --serial HOST:PORT --test-apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 
@@ -70,10 +70,10 @@ def main():
             d.fail("the password is asked with the last tab chosen")
         d.wait(MARK, timeout=30, exact=True)
 
-        print("4. \"Новая вкладка во «Все»\": a new tab, the old one not shown")
+        print("4. an uncategorized new tab, with the old tab hidden")
         open_keys(d)
         d.scroll_to("При входе")
-        pick(d, "При входе", "Новая вкладка во «Все»")
+        pick(d, "При входе", "Новая вкладка без категории")
         to_browser(d)
         come_back(d)
         if d.find("Пароль Antite") is not None or d.find(MARK, exact=True) is not None:

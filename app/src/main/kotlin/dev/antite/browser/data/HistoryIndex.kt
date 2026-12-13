@@ -56,7 +56,10 @@ class HistoryIndex(private val now: () -> Long = System::currentTimeMillis) {
 
     fun urlOf(id: Long): String? = pages.values.firstOrNull { it.id == id }?.url
 
-    fun visited(urls: List<String>) = BooleanArray(urls.size) { pages.containsKey(urls[it]) }
+    fun visited(urls: List<String>): BooleanArray {
+        val cutoff = now() - KEEP_MS
+        return BooleanArray(urls.size) { pages[urls[it]]?.last?.let { last -> last >= cutoff } == true }
+    }
 
     // Newest first; the filter looks in addresses and titles.
     fun list(filter: String?, limit: Int): List<Entry> {

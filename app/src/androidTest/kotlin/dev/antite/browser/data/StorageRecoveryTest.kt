@@ -20,6 +20,26 @@ import java.util.UUID
 @RunWith(AndroidJUnit4::class)
 class StorageRecoveryTest {
     @Test
+    fun deletingAContainerSurvivesReopeningTheRegistry() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "container-test-${UUID.randomUUID()}"
+        try {
+            val prefs = Prefs(context.getSharedPreferences(name, 0)) { false }
+            val containers = Containers(prefs)
+            val removed = containers.add("Work")
+            val other = containers.add("Other")
+            containers.delete(removed)
+            val reopened = Containers(prefs)
+            assertTrue(reopened.deleted(removed.id))
+            assertFalse(reopened.deleted(other.id))
+            assertFalse(reopened.deleted(null))
+            assertEquals(other.id, reopened.list.single().id)
+        } finally {
+            context.deleteSharedPreferences(name)
+        }
+    }
+
+    @Test
     fun damagedCategoryEntryDoesNotOverwriteTheOriginalList() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val name = "category-test-${UUID.randomUUID()}"

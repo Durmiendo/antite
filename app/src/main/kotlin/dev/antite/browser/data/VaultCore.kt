@@ -4,16 +4,15 @@ import dev.antite.browser.data.MediaVault.Folder
 import dev.antite.browser.data.MediaVault.Item
 import dev.antite.browser.lang.catching
 import dev.antite.keys.Cipher256
-import dev.antite.keys.SealedFile
 import dev.antite.keys.CoreKey
 import dev.antite.keys.Disk
 import dev.antite.keys.KeyRing
+import dev.antite.keys.SealedFile
 import dev.antite.keys.VaultFile
 import dev.antite.keys.deleteDurably
 import dev.antite.keys.input
 import dev.antite.keys.output
 import dev.antite.keys.readAll
-import dev.antite.keys.renameDurably
 import org.json.JSONArray
 import java.io.File
 import java.io.IOException
@@ -57,7 +56,8 @@ class VaultCore(
         private set
     private var nextId = 1L
     // An index that could not be read is never written over: the files it lists would be lost for good.
-    private var unreadable = false
+    var unreadable = false
+        private set
 
     init {
         disk.mkdirs(dir)
@@ -103,10 +103,11 @@ class VaultCore(
         failedDownloads = 0
         items = emptyList()
         folders = emptyList()
+        unreadable = false
         opened = false
     }
 
-    internal fun aadOf(id: VaultFileId) = "antite-vault-file-$id".toByteArray()
+    internal fun aadOf(id: VaultFileId) = VaultIndex.fileAad(id)
 
     // A version 2 index held the file keys themselves: they go into the core, are boxed under the data key and wiped,
     // and the index is written again as version 3 right away.
@@ -188,7 +189,9 @@ class VaultCore(
 
     internal fun oldFile(item: Item) = File(dir, item.id.toString())
 
-    private fun thumbFile(item: Item) = File(dir, "${item.id}.thumb")
+    private fun previewFile(item: Item) = File(dir, "${item.id}.preview")
+
+    private fun preview(item: Item) = SealedFile(disk, previewFile(item), "preview/${item.id}".encodeToByteArray())
 
     fun needsWork(item: Item): Boolean {
         if (disk.exists(oldFile(item))) return true
@@ -200,23 +203,23 @@ class VaultCore(
 
     // The file's key opened in the core; the caller closes it (a reader or a writer does it with itself).
     private fun keyOf(item: Item): CoreKey {
-        val box = synchronized(fileKeys) { fileKeys[item.id] } ?: throw IOException("no key for vault file ${item.id}")
-        return ring.withKey(KeyRing.VAULT) { d -> CoreKey.unwrap(d, box, aadOf(item.id)) } ?: throw IOException("vault file ${item.id} key damaged")
+        val box = synchronized(fileKeys) { fileKeys[item.id] }
+        return ring.withKey(KeyRing.VAULT) { VaultIndex.fileKey(it, item.id, box) }
     }
 
     fun reader(item: Item) = VaultFile.Reader(disk, file(item), keyOf(item))
+
+    internal fun verifiedSize(item: Item) = reader(item).use { it.verify(); it.length }
 
     fun cipherOf(item: Item): Cipher256? = catching { VaultFile.head(disk, file(item)).cipher }.getOrNull()
 
     // A small preview, encrypted with the file's own key next to it, so the grid does not decrypt whole files.
     fun thumb(item: Item): ByteArray? = catching {
-        thumbFile(item).takeIf { disk.exists(it) }?.let { f -> VaultFile.Reader(disk, f, keyOf(item)).stream().use { it.readBytes() } }
+        if (disk.exists(previewFile(item))) keyOf(item).use { preview(item).read(it) } else null
     }.getOrNull()
 
     fun saveThumb(item: Item, jpeg: ByteArray) {
-        val tmp = File(dir, "${item.id}.thumb.tmp")
-        VaultFile.writer(disk.output(tmp, sync = true), cipher(), keyOf(item)).use { it.write(jpeg) }
-        disk.renameDurably(tmp, thumbFile(item))
+        keyOf(item).use { preview(item).write(it, cipher(), jpeg) }
     }
 
     // A new key for the file, boxed into the index map; the caller closes the key.
@@ -282,9 +285,7 @@ class VaultCore(
     }
 
     private fun reconcileDownloads(): Map<VaultFileId, IOException> {
-        val recovery = downloads.plan(folders) { item ->
-            reader(item).use { input -> input.verify(); input.length }
-        }
+        val recovery = downloads.plan(folders, ::verifiedSize)
         failedDownloads = recovery.failed.size
         recovery.failed.forEach { (id, error) -> warn("vault download $id could not be recovered", error) }
         val retired = recovery.interrupted + recovery.completed
@@ -314,14 +315,19 @@ class VaultCore(
     // either the old or the new file listed, and the other is an orphan for dropOrphans().
     fun recrypt(item: Item, target: Cipher256) {
         val moved = item.copy(id = newFileId())
-        val key = newKey(moved)
-        reader(item).stream().use { input -> VaultFile.writer(disk.output(file(moved), sync = true), target, key).use { input.copyTo(it) } }
+        reader(item).stream().use { input ->
+            newKey(moved).use { key ->
+                VaultFile.writer(disk.output(file(moved), sync = true), target, key).use { input.copyTo(it) }
+            }
+        }
         disk.syncFolder(dir)
-        items = items.map { if (it.id == item.id) moved else it }
-        save()
+        verifiedSize(moved)
+        val next = contents.copy(items = items.map { if (it.id == item.id) moved else it })
+        saveContents(next)
         forgetKey(item.id)
         erase(file(item))
-        erase(thumbFile(item))
+        erase(previewFile(item))
+        erase(File(dir, "${item.id}.thumb"))
     }
 
     // Encrypted files no entry points to: left by a stop between writing a file and the index, or the other way.
@@ -331,27 +337,24 @@ class VaultCore(
         val t = now()
         for (f in disk.list(dir)) {
             if (t - disk.modified(f) < QUIET_MS) continue
-            val id = f.name.removeSuffix(".enc").removeSuffix(".thumb").removeSuffix(".enc.tmp").toLongOrNull()?.let(::VaultFileId)
-            val orphan = (f.name.endsWith(".enc") || f.name.endsWith(".thumb")) && id != null && id !in known
-            if (f.name.endsWith(".tmp") || orphan) catching { erase(f) }.onFailure { warn("vault orphan ${f.name} not erased", it) }
+            val id = f.nameWithoutExtension.toLongOrNull()?.let(::VaultFileId)
+            val orphan = f.extension in setOf("enc", "preview") && id != null && id !in known
+            val obsoletePreview = f.extension == "thumb" && id != null
+            if (f.extension == "tmp" || orphan || obsoletePreview) catching { erase(f) }.onFailure { warn("vault orphan ${f.name} not erased", it) }
         }
     }
 
     // A file from elsewhere joins the vault: written and on the disk, then indexed. On failure nothing of it stays.
     fun store(input: InputStream, item: Item): Item {
-        val ok = catching {
+        val stored = catching {
             input.use { src -> output(item).use { src.copyTo(it) } }
             disk.syncFolder(dir)
-            val size = VaultFile.plainLength(disk.length(file(item)), VaultFile.head(disk, file(item)).cipher)
+            val size = verifiedSize(item)
             if (size <= 0) throw IOException("empty file")
-            items = items + item.copy(size = size)
-            save()
-        }
-        ok.onFailure {
-            drop(item)
-            throw it
-        }
-        return items.first { it.id == item.id }
+            item.copy(size = size)
+        }.onFailure { drop(item) }.getOrThrow()
+        saveContents(contents.copy(items = items + stored))
+        return stored
     }
 
     private fun drop(item: Item) {
@@ -378,7 +381,8 @@ class VaultCore(
         folders = kept.folders
         for (item in gone) {
             erase(file(item))
-            erase(thumbFile(item))
+            erase(previewFile(item))
+            erase(File(dir, "${item.id}.thumb"))
             erase(oldFile(item))
         }
     }

@@ -43,6 +43,7 @@ import androidx.compose.runtime.remember
 import dev.antite.browser.data.Options
 import dev.antite.browser.data.Secure
 import dev.antite.browser.l10n.L10n
+import dev.antite.browser.platform.AndroidLanguage
 import dev.antite.browser.toSecretBytes
 import dev.antite.browser.ui.Badge
 import dev.antite.browser.ui.RadioRow
@@ -74,11 +75,14 @@ class EngineSetupActivity : ComponentActivity() {
 
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
+        if (intent.getBooleanExtra("requireProxy", false)) finished = true
         setContent {
             // Theme and language picked on a step apply at once.
             val rev = settingsRevision
             AntiteTheme(remember(rev) { Prefs(this).isDark() }, remember(rev) { Prefs(this).isOled() }) {
-                key(rev) { Wizard() }
+                if (intent.getBooleanExtra("requireProxy", false)) {
+                    Column(Modifier.fillMaxSize().systemBarsPadding().padding(24.dp)) { EngineStatus() }
+                } else key(rev) { Wizard() }
                 if (adding) {
                     FormDialog(T.engineOtherSource, T.engineOtherSourceWarning, listOf(
                         FormField(T.engineSourceIndexUrl, kind = FormField.Kind.URL),
@@ -96,7 +100,7 @@ class EngineSetupActivity : ComponentActivity() {
                 }
             }
         }
-        if (saved == null) check()
+        check()
     }
 
     private var settingsRevision by mutableIntStateOf(0)
@@ -120,7 +124,7 @@ class EngineSetupActivity : ComponentActivity() {
                 options.forEachIndexed { i, (code, name) ->
                     RadioRow(name, i == cur) {
                         Prefs(this).edit { putString(L10n.PREF, code) }
-                        L10n.init(this)
+                        L10n.init(AndroidLanguage(this))
                         settingsRevision++
                     }
                 }
@@ -172,7 +176,7 @@ class EngineSetupActivity : ComponentActivity() {
             }
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { all[step].content() }
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                TextButton(onClick = { if (step > 0) step-- }, enabled = step > 0) { Text(T.actionBack, fontSize = 16.sp) }
+                TextButton(onClick = { if (step > 0) step-- }, enabled = step > 0 && !finished) { Text(T.actionBack, fontSize = 16.sp) }
                 val last = step == all.lastIndex
                 TextButton(onClick = { if (last) finish(all) else step++ }, enabled = !finished) {
                     Text(when {
@@ -272,17 +276,24 @@ class EngineSetupActivity : ComponentActivity() {
     private fun check() {
         state = State.Checking
         thread(name = "engine-index") {
-            state = try {
+            val result = try {
                 useTestSource()
                 val found = EngineUpdates.best(this)
                 when {
-                    found.offer != null -> State.Ready(found.offer).also { r -> runOnUiThread { download(r) } }
+                    intent.getBooleanExtra("requireProxy", false) && found.offer != null &&
+                        found.offer.entry.minShell < 21 -> State.Failed(T.proxyUpdate)
+                    found.offer != null -> State.Ready(found.offer)
                     found.errors.isNotEmpty() ->
                         State.Failed(T.engineSetupListFailedOffline + "\n" + found.errors.joinToString("\n"))
                     else -> State.Failed(T.engineSetupNoneForAbi(abi = Abi.current))
                 }
             } catch (e: Exception) {
                 State.Failed(T.engineSetupListFailed(reason = e.message))
+            }
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                state = result
+                if (result is State.Ready) download(result)
             }
         }
     }

@@ -23,6 +23,8 @@ import dev.antite.engine.MediaEvent
 class MediaPlayback(private val context: Context) {
     private var owner: TabId? = null
 
+    fun playing(tab: TabId) = owner == tab && MediaService.playing
+
     fun closeTab(tab: TabId) {
         if (owner == tab) {
             owner = null

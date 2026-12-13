@@ -13,6 +13,7 @@ import dev.antite.browser.UiDialog
 import dev.antite.browser.Urls
 import dev.antite.browser.data.Options
 import dev.antite.browser.l10n.L10n
+import dev.antite.browser.platform.AndroidLanguage
 import dev.antite.browser.l10n.T
 import dev.antite.engine.LanguageModel
 import java.util.Locale
@@ -123,7 +124,7 @@ internal fun LazyListScope.interfaceLanguage(b: Browser, nav: Nav) {
                 nav.push(T.languagesInterface) { n ->
                     RadioPage(b, n, T.languagesInterface, options.map { it.second }, ::current) { i ->
                         b.prefs.edit { putString(L10n.PREF, options[i].first) }
-                        L10n.init(b.activity)
+                        L10n.init(AndroidLanguage(b.activity))
                     }
                 }
             })

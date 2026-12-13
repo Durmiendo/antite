@@ -114,6 +114,35 @@ class DataTransferTest {
         DataTransfer.import(context, dst, ByteArrayInputStream(backup), backup.size.toLong(), password.toCharArray(), dstRing) {}
 
     @Test
+    fun cancellingSecondCategoryLeavesCurrentProfile() {
+        val names = setOf("test-transfer-one", "test-transfer-two")
+        val labels = names.associateBy { "Label $it" }
+        val rows = org.json.JSONArray()
+        for ((label, id) in labels) rows.put(org.json.JSONObject().put("id", id).put("name", label))
+        write(src, "shared_prefs/antite.xml", """<map><string name="tabCategories">$rows</string></map>""".toByteArray())
+        for (name in names) {
+            val ring = Secure.categoryRing(context, name, File(src, "files/history/keys/locked-$name"))
+            ring.create(KeyRing.Mode.PASSWORD, name.toByteArray())
+            ring.lock()
+        }
+        val backup = export("secret")
+        val asked = mutableListOf<String>()
+        val error = assertThrows(java.io.IOException::class.java) {
+            DataTransfer.import(context, dst, ByteArrayInputStream(backup), backup.size.toLong(),
+                "secret".toCharArray(), dstRing, unlock = { name, ring ->
+                    asked += name
+                    if (asked.size == 2) throw java.io.IOException("cancelled")
+                    ring.unlock(labels.getValue(name).toByteArray())
+                }) {}
+        }
+        assertEquals("cancelled", error.message)
+        assertEquals(labels.keys, asked.toSet())
+        assertEquals("old", File(dst, "files/old.txt").readText())
+        assertFalse(File(dst, "transfer.commit").exists())
+        assertFalse(File(dst, "transfer-in").exists())
+    }
+
+    @Test
     fun importWithAMissingCategoryDeviceKeyLeavesTheCurrentProfile() {
         val category = "test-transfer-missing-device-key"
         val prefix = Secure.categoryKeyPrefix(category)

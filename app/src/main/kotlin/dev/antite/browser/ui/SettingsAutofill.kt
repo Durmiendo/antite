@@ -87,10 +87,14 @@ internal fun importCsv(b: Browser, done: () -> Unit) = b.activity.openDocument(l
 internal fun exportCsv(b: Browser) = b.activity.createDocument("Antite Passwords.csv", "text/csv") { uri ->
     if (uri == null) return@createDocument
     b.activity.lifecycleScope.launch {
-        val n = b.vault.io {
-            catching { b.activity.contentResolver.openOutputStream(uri)!!.use { exportCsv(it) } }.getOrDefault(-1)
+        val result = b.vault.io {
+            catching { b.activity.contentResolver.openOutputStream(uri)!!.use { exportCsv(it) } }.getOrNull()
         }
-        b.toast(if (n < 0) T.passwordsWriteFailed else T.passwordsExported(count = n))
+        b.toast(when {
+            result == null -> T.passwordsWriteFailed
+            result.skipped > 0 -> T.passwordsExportPartial(count = result.count, skipped = result.skipped)
+            else -> T.passwordsExported(count = result.count)
+        })
     }
 }
 
@@ -113,7 +117,7 @@ internal fun LoginPage(b: Browser, nav: Nav, l: SavedLogin) {
                     FormField(T.promptPassword, pass, FormField.Kind.VISIBLE_PASSWORD),
                 ), onConfirm = { v ->
                     if (v[1].isEmpty()) return@Form false
-                    b.activity.lifecycleScope.launch { b.vault.io { editLogin(l.guid, v[0], v[1]) }; revision++ }
+                    b.activity.lifecycleScope.launch { catching { b.vault.io { editLogin(l.guid, v[0], v[1]) } }.onSuccess { revision++ }.onFailure { b.toast(T.autofillSaveFailed) } }
                     true
                 }))
             })
@@ -145,7 +149,7 @@ internal fun CardsPage(b: Browser, nav: Nav) {
             return@Form false
         }
         val c = Card(card?.guid, v[1].trim(), digits, v[2].trim(), v[3].trim())
-        b.activity.lifecycleScope.launch { b.vault.io { saveCard(c) }; revision++ }
+        b.activity.lifecycleScope.launch { catching { b.vault.io { saveCard(c) } }.onSuccess { revision++ }.onFailure { b.toast(T.autofillSaveFailed) } }
         true
     }))
     Screen(b, nav, T.settingsPayment) {
@@ -196,7 +200,7 @@ internal fun AddressesPage(b: Browser, nav: Nav) {
             name = v[0].trim(), organization = v[1].trim(), streetAddress = v[2].trim(), addressLevel2 = v[3].trim(),
             addressLevel1 = v[4].trim(), postalCode = v[5].trim(), country = v[6].trim(), tel = v[7].trim(), email = v[8].trim(),
         )
-        b.activity.lifecycleScope.launch { b.vault.io { saveAddress(out) }; revision++ }
+        b.activity.lifecycleScope.launch { catching { b.vault.io { saveAddress(out) } }.onSuccess { revision++ }.onFailure { b.toast(T.autofillSaveFailed) } }
         true
     }))
     Screen(b, nav, T.settingsAddresses) {

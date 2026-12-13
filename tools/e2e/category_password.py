@@ -23,7 +23,10 @@ NAME = "Secret"
 LOCKED = f"Категория «{NAME}» заблокирована"
 PASSWORD = "kat3gory"
 TITLE = f"Parol{int(time.time()) % 100000}"
-PAGE = f"<!doctype html><title>{TITLE}</title><meta name=viewport content='width=device-width'><h1>page</h1>".encode()
+CHILD_TITLE = f"Child{TITLE}"
+PAGE = (f"<!doctype html><title>{TITLE}</title><meta name=viewport content='width=device-width'><h1>page</h1>"
+        "<a href='/child' target='_blank' style='display:block;padding:36px'>Open child tab</a>").encode()
+CHILD = f"<!doctype html><title>{CHILD_TITLE}</title><h1>child page</h1>".encode()
 KEYS = "history/keys"
 
 
@@ -71,7 +74,7 @@ def main():
     ap.add_argument("--out", default="build/e2e")
     a = ap.parse_args()
     d = Device(a.serial, a.out)
-    server = ReportServer(PORT, {"/secret": PAGE, "/quiet": b"<!doctype html><h1>quiet</h1>"})
+    server = ReportServer(PORT, {"/secret": PAGE, "/child": CHILD, "/quiet": b"<!doctype html><h1>quiet</h1>"})
     server.attach(d)
     try:
         no_tabs(d)
@@ -114,12 +117,13 @@ def main():
         if len(rings) != 1 or len(gone) != 1 or gone.pop().removeprefix("category-").removesuffix(".key") != rings.pop().removeprefix("locked-"):
             d.fail(f"the key did not move into a ring: {sorted(before)} -> {sorted(after)}")
 
-        # The process was restarted above: the locked category's tabs are not read until it opens, so the browser
-        # shows another tab and the category is opened from the switcher.
+        # Refuse the request on entry, then open the category from the switcher to exercise a wrong password.
         print("3. after leaving the browser a wrong password is refused, the right one opens the tabs")
         d.shell("input keyevent HOME")
         time.sleep(2)
         d.shell(f"am start -n {PACKAGE}/.MainActivity")
+        if d.find("Пароль", exact=True) is not None:
+            d.tap("Отмена", exact=True)
         d.wait("Меню", timeout=60, exact=True)
         if d.find(TITLE) is not None:
             d.fail("a tab of the locked category is shown before its password")
@@ -143,6 +147,15 @@ def main():
         d.wait("page", timeout=30, exact=True)
         if d.find(LOCKED, exact=True) is not None:
             d.fail("still locked after the password")
+
+        d.tap("Open child tab", exact=True)
+        d.wait("child page", timeout=30, exact=True)
+        open_switcher(d)
+        d.wait(CHILD_TITLE, timeout=30, exact=True)
+        d.tap("Несортированные", exact=True)
+        time.sleep(1)
+        if d.find(CHILD_TITLE, exact=True) is not None:
+            d.fail("the child tab escaped its protected category")
 
         print("4. the lock taken off: the key back in a file, the ring destroyed")
         to_browser(d)

@@ -13,7 +13,9 @@ import dev.antite.browser.data.TabStore
 import dev.antite.browser.l10n.T
 import dev.antite.browser.lang.catching
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 
 // Tabs on the disk are under the keys of their categories (TabStore): with a password on the key ring they come only
 // after it. What the browser shows before it is a setting: the password at once, the last tab outside locked
@@ -32,7 +34,7 @@ internal fun Browser.createTabStore() = TabStore(
 
 private val Browser.lockedStart get() = prefs.int(LockedStart.PREF, LockedStart.PASSWORD)
 
-private fun Browser.tabNames() = listOf(HistoryStore.NONE) + categories.list.map { it.id.value }
+internal fun Browser.tabNames() = listOf(HistoryStore.NONE) + categories.list.map { it.id.value }
 
 // Tabs of every category whose key can be had now and that were not read yet, put back where they were. With no tab
 // shown yet, the one selected before is.
@@ -40,7 +42,7 @@ fun Browser.loadAvailableTabs(replacePlaceholder: Boolean = false) {
     moveOldHistory()
     val more = TabTiming.stage("disk") { store.load(tabNames()) }
     val known = tabs.mapTo(HashSet()) { it.id }
-    val fresh = more.tabs.filter { known.add(it.tab.id) }
+    val fresh = more.tabs.filter { !containers.deleted(it.tab.container) && known.add(it.tab.id) }
     for (p in fresh) tabs.add(p.pos.coerceIn(0, tabs.size), p.tab)
     val placeholder = current?.takeIf { replacePlaceholder && Urls.isBlank(it.url) && fresh.isNotEmpty() }
     if (current == null || placeholder != null) {
@@ -50,7 +52,7 @@ fun Browser.loadAvailableTabs(replacePlaceholder: Boolean = false) {
         if (sel != null && sel !== current) switchTo(sel)
         placeholder?.let { if (it !== current) closeTab(it) }
     }
-    if (fresh.isNotEmpty()) scheduleSave()
+    if (more.tabs.isNotEmpty()) scheduleSave()
 }
 
 private fun Browser.moveOldHistory() {
@@ -82,11 +84,11 @@ fun Browser.restoreTabs() {
 internal fun Browser.loadThumb(t: Tab) {
     if (t.incognito || tabLocked(t) || t.thumb != null || t.thumbRequested) return
     val category = t.category
-    val generation = t.sessionGeneration
+    val generation = t.previewRevision
     t.thumbRequested = true
     activity.lifecycleScope.launch {
         val preview = store.loadThumb(category, t.id)
-        if (t.sessionGeneration != generation) return@launch
+        if (t.previewRevision != generation) return@launch
         t.thumbRequested = false
         if (t.category == category && !tabLocked(t) && t.thumb == null) t.thumb = preview
     }
@@ -94,9 +96,10 @@ internal fun Browser.loadThumb(t: Tab) {
 
 internal fun Browser.captureSoon(t: Tab, delayMs: Long, onlyWhenLoaded: Boolean) {
     if (t !== current) return
-    val generation = t.sessionGeneration
+    val request = ++t.previewRevision
+    t.thumbRequested = false
     main.postDelayed({
-        if (t === current && generation == t.sessionGeneration && !(onlyWhenLoaded && t.loading)) captureThumb(t)
+        if (t === current && request == t.previewRevision && !(onlyWhenLoaded && t.loading)) captureThumb(t)
     }, delayMs)
 }
 
@@ -112,7 +115,7 @@ fun Browser.moveToCategory(t: Tab, category: CategoryId?) {
 fun Browser.enterLocked() {
     when (lockedStart) {
         LockedStart.LAST -> {
-            val t = store.loadLast()?.takeIf { l -> tabs.none { it.id == l.id } }
+            val t = store.loadLast()?.takeIf { l -> !containers.deleted(l.container) && tabs.none { it.id == l.id } }
             if (t != null) {
                 tabs.add(t)
                 switchTo(t)
@@ -130,12 +133,47 @@ internal fun Browser.lastToKeep(): TabStore.Keep {
     return if (t != null) TabStore.Keep.This(t) else TabStore.Keep.Same
 }
 
+internal suspend fun saveLatest(revision: () -> Long, save: () -> Deferred<Boolean>): Boolean {
+    do {
+        val saving = save()
+        val snapshot = revision()
+        if (!saving.await()) return false
+    } while (snapshot != revision())
+    return true
+}
+
+internal fun Browser.saveBeforeLeaving(done: () -> Unit) = activity.lifecycleScope.launch {
+    if (leaving) return@launch
+    leaving = true
+    try {
+        val saved = catching {
+            saveLatest({ saveRevision }) {
+                val required = if (ring.unlocked) {
+                    val occupied = tabs.filterNot { it.incognito }.mapTo(HashSet()) { HistoryStore.nameOf(it.category) }
+                    openCategories().map { HistoryStore.nameOf(it) }.filterTo(HashSet()) { store.isLoaded(it) || it in occupied }
+                } else emptySet()
+                saveNow(required)
+            }
+        }.getOrDefault(false)
+        if (!saved || store.pending()) return@launch toast(T.tabsSaveFailed)
+        done()
+    } finally {
+        leaving = false
+    }
+}
+
+private fun Browser.saveForLock() {
+    catching {
+        val saving = saveNow(forLock = true)
+        runBlocking { saving.await() }
+    }.onFailure { toast(T.tabsSaveFailed) }
+}
+
 // The key ring locks: the tabs are written while their keys are still there, then leave memory; coming back shows
 // what the setting says, as at the start.
 internal fun Browser.dropTabsForLock() {
     captureThumb(current)
-    saveNow()
-    store.flush()
+    saveForLock()
     store.unload()
     val gone = tabs.filter { !it.incognito }
     if (current?.incognito != true) {
@@ -143,8 +181,7 @@ internal fun Browser.dropTabsForLock() {
         current = null
     }
     for (t in gone) {
-        t.engineTab?.close()
-        t.engineTab = null
+        t.releaseSession()
         tabs.remove(t)
     }
 }
@@ -156,28 +193,33 @@ fun Browser.reenter() {
     if (ring.unlocked) loadAvailableTabs() else enterLocked()
 }
 
-internal data class NtpContent(val category: CategoryId?, val pins: List<Entry>, val frequent: List<Site>, val pinsUnreadable: Boolean)
+internal data class NtpPins(val items: List<Entry>, val hidden: Set<String>, val unreadable: Boolean)
 
-internal suspend fun Browser.loadNtp(tab: Tab) {
-    val category = tab.category
-    if (tab.incognito || categoryLocked(category)) return
-    val version = locks.categoryVersion(category)
-    val count = prefs.pick("ntpFrequent", Options.frequentSites, 3, Options.customFrequent)
+internal suspend fun Browser.loadNtpPins(tab: Tab, category: CategoryId?) = readNtp(tab, category) {
     val name = HistoryStore.nameOf(category)
-    val content = db.io {
-        val read = catching { ntp.pins(listOf(name)) to ntp.hidden(name) }
-            .onFailure { android.util.Log.w("Antite", "start page unavailable for $name", it) }
-        val (pins, hidden) = read.getOrDefault(emptyList<Entry>() to emptySet())
-        val frequent = historyOr(emptyList()) { frequent(category, hidden + pins.map { Urls.host(it.url) }, count) }
-        NtpContent(category, pins, frequent, read.isFailure)
-    }
-    if (current === tab && tab.category == category && locks.categoryAccess(category, version)) {
-        ntpContent = content
-        migrateOldPagesLater()
+    catching { NtpPins(ntp.pins(listOf(name)), ntp.hidden(name), false) }.getOrElse { error ->
+        android.util.Log.w("Antite", "start page unavailable for $name", error)
+        NtpPins(emptyList(), emptySet(), true)
     }
 }
 
-private fun Browser.migrateOldPagesLater() {
+internal suspend fun Browser.loadNtpFrequent(tab: Tab, category: CategoryId?, pins: NtpPins): List<Site> {
+    val count = prefs.pick("ntpFrequent", Options.frequentSites, 3, Options.customFrequent)
+    val hidden = pins.hidden + pins.items.map { Urls.host(it.url) }
+    return readNtp(tab, category) {
+        if (tab.category == category) historyOr(emptyList()) { frequent(category, hidden, count) } else emptyList()
+    }.orEmpty()
+}
+
+private suspend fun <T> Browser.readNtp(tab: Tab, category: CategoryId?, read: () -> T): T? {
+    if (current !== tab || tab.incognito || categoryLocked(category)) return null
+    val version = locks.categoryVersion(category)
+    val revision = ntpRevision
+    val content = db.io { if (locks.categoryAccess(category, version)) read() else null }
+    return content?.takeIf { current === tab && ntpRevision == revision && locks.categoryAccess(category, version) }
+}
+
+internal fun Browser.migrateOldPagesLater() {
     if (ntp.legacyMigrated || ntp.legacyMigrationRunning) return
     ntp.legacyMigrationRunning = true
     activity.lifecycleScope.launch {
@@ -252,8 +294,7 @@ fun Browser.selectNtpCategory(tab: Tab, category: CategoryId?, cancelled: () -> 
             tab.container = container
             tab.state = null
             engineView?.show(null)
-            tab.engineTab?.close()
-            tab.engineTab = null
+            tab.releaseSession()
             switchTo(tab)
         }
         suggestQuery = ""
@@ -275,7 +316,29 @@ internal fun Browser.closeSealedPages() {
 }
 
 internal fun Browser.invalidateSealedPages() {
-    ntpContent = null
     ntpRevision++
     icons.close()
+}
+
+internal fun Tab.releaseSession() {
+    sessionGeneration++
+    invalidatePreview()
+    val old = engineTab
+    engineTab = null
+    old?.close()
+}
+
+internal fun Tab.invalidatePreview() {
+    previewRevision++
+    thumbRequested = false
+}
+
+internal fun Browser.trimPreviews() {
+    icons.close()
+    if (overlay == Overlay.SWITCHER) return
+    for (tab in tabs) {
+        if (tab === current || tab === restoreCover || tab.incognito) continue
+        tab.invalidatePreview()
+        tab.thumb = null
+    }
 }

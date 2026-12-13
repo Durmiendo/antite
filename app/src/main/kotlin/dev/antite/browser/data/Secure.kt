@@ -47,11 +47,15 @@ object Secure {
 
     fun ring(context: Context): KeyRing = ring ?: synchronized(this) {
         val app = context.applicationContext
-        ring ?: KeyRing(disk(app), File(app.filesDir, "keys"), Keystore, Argon2, cipher = { cipher(app) }).also {
+        ring ?: newRing(app).also {
             if (!it.exists) it.create()
             ring = it
         }
     }
+
+    private fun newRing(app: Context) = KeyRing(disk(app), File(app.filesDir, "keys"), Keystore, Argon2, cipher = { cipher(app) })
+
+    internal fun pickerKeys(app: Context) = synchronized(ring(app)) { newRing(app) }
 
     fun historyKeys(context: Context) = HistoryKeys(disk(context), File(context.filesDir, HistoryKeys.DIRECTORY), Keystore)
 

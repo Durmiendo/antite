@@ -29,8 +29,9 @@ internal fun BrowserWindowPrivacy(b: Browser, t: Tab?, from: Overlay, to: Overla
     }
     val protectedOverlay = protected(from) || protected(to) || b.categories.byId(scoped?.category)?.locked == true
     val recentsOnly = android.os.Build.VERSION.SDK_INT >= 33
-    val secure = incognitoSecure || vaultContent || protectedOverlay || (sealed && !recentsOnly)
-    val privateContent = sealed || vaultContent || protectedOverlay
+    val storage = b.storageScreens > 0
+    val secure = incognitoSecure || vaultContent || protectedOverlay || ((sealed || storage) && !recentsOnly)
+    val privateContent = sealed || vaultContent || protectedOverlay || storage
     DisposableEffect(secure, privateContent) {
         val flag = android.view.WindowManager.LayoutParams.FLAG_SECURE
         if (secure) b.activity.window.addFlags(flag) else b.activity.window.clearFlags(flag)

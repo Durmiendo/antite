@@ -249,7 +249,7 @@ object EngineUpdates {
     fun runInBackground(context: Context) {
         val store = Engines.store(context)
         if (store.active() == null) return
-        store.removeUnused()
+        synchronized(this) { store.removeUnused() }
         val updates = try {
             check(context)
         } catch (e: Exception) {

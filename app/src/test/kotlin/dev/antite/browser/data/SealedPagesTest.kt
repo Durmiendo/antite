@@ -17,6 +17,16 @@ import java.io.File
 // Closed tabs and the new tab page's pins and hidden sites: under the keys of their categories, nothing in the open,
 // a locked category neither read nor written.
 class SealedPagesTest {
+    @Test
+    fun failedClearPreservesCacheAndDisk() {
+        val store = ClosedTabs(files())
+        store.add(work, "https://example.com/", null, null)
+        assertTrue(File(tmp.root, "tabs/work.closed.tmp").mkdir())
+        org.junit.Assert.assertThrows(java.io.IOException::class.java) { store.clear(listOf(work)) }
+        assertEquals(1, store.list(listOf(work), null).size)
+        assertEquals(store.list(listOf(work), null), ClosedTabs(files()).list(listOf(work), null))
+    }
+
     @get:Rule
     val tmp = TemporaryFolder()
 
@@ -29,6 +39,18 @@ class SealedPagesTest {
     private fun files() = CategoryFiles(RealDisk(tmp.root), tmp.root, { n -> if (n in locked) throw KeyRing.LockedException() else keys.key(n) }, { Cipher256.XCHACHA })
 
     private fun onDisk(): String = File(tmp.root, "tabs").walkTopDown().filter { it.isFile }.joinToString("\n") { String(it.readBytes(), Charsets.ISO_8859_1) }
+
+    @Test
+    fun closedTabRetainsItsContainerAfterRestart() {
+        val container = ContainerId("work-profile")
+        ClosedTabs(files()).add(work, "https://example.com/", null, null, container)
+        val reopened = ClosedTabs(files())
+        val row = reopened.list(listOf(work), null).single()
+        val deleted = ClosedTabs(files(), deleted = { it == container })
+        assertTrue(deleted.list(listOf(work), null).isEmpty())
+        assertNull(deleted.find(row.id, work))
+        assertEquals(container, reopened.take(row.id, work)?.container)
+    }
 
     @Test
     fun closedTabsStayInTheirCategory() {

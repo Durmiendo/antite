@@ -21,7 +21,8 @@
         android:appComponentFactory="dev.antite.browser.engine.ShellFactory"
         tools:replace="android:appComponentFactory"
         android:label="Antite"
-        android:icon="@android:drawable/ic_menu_compass"
+        android:icon="@mipmap/antite_launcher"
+        android:roundIcon="@mipmap/antite_launcher"
         android:allowBackup="false"
         android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@android:style/Theme.Material.NoActionBar">
@@ -59,6 +60,17 @@
                 <data android:mimeType="application/*" />
             </intent-filter>
         </activity-alias>
+        <activity android:name=".PickerUnlockActivity" android:exported="false" android:excludeFromRecents="true" />
+        <provider
+            android:name=".data.VaultDocuments"
+            android:authorities="${applicationId}.vaultdocs"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
         <provider
             android:name=".data.VaultShare"
             android:authorities="${applicationId}.vaultshare"
@@ -66,9 +78,11 @@
             android:grantUriPermissions="true" />
         <activity
             android:name=".engine.EngineSetupActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density|keyboard|navigation"
             android:exported="false" />
         <activity
             android:name=".transfer.TransferActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density|keyboard|navigation"
             android:exported="false"
             android:process=":transfer"
             android:excludeFromRecents="true" />

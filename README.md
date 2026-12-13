@@ -1,4 +1,4 @@
-# Antite
+# <img src="icon2.svg" width="40" height="40" alt=""> Antite
 
 An Android browser built on GeckoView, the engine of Firefox for Android.
 

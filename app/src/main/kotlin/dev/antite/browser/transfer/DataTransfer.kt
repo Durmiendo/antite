@@ -123,7 +123,9 @@ object DataTransfer {
 
     fun import(
         context: Context, root: File, input: InputStream, total: Long, password: CharArray, ring: KeyRing = Secure.ring(context),
-        disk: Disk = Secure.disk(context), progress: (Progress) -> Unit,
+        disk: Disk = Secure.disk(context),
+        unlock: (String, KeyRing) -> Unit = { _, _ -> throw IOException("category authentication required") },
+        progress: (Progress) -> Unit,
     ) = locked(disk, root).use {
         val swap = DataSwap(disk, root)
         swap.recover { adopt -> recoverKeys(ring, disk, root, adopt) }
@@ -179,7 +181,7 @@ object DataTransfer {
                 format
             }
             val stagedHistory = history(disk, stage)
-            BackupValidation(disk, stage, stagedHistory, keys).check(format == FORMAT)
+            BackupValidation(disk, stage, stagedHistory, keys).check(format == FORMAT, unlock)
             for (name in stagedHistory.names()) {
                 stagedHistory.prune(name, stagedHistory.current(name))
             }

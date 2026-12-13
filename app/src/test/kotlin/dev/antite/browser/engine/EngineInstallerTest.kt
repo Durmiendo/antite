@@ -31,6 +31,19 @@ class EngineInstallerTest {
     private val fetcher = Fetcher { url -> files[url]?.inputStream() ?: throw FileNotFoundException(url) }
     private val omni = ByteArray(300_000) { (it * 31).toByte() }
 
+    @Test
+    fun cancellationStopsBeforeTheNextMirror() {
+        val urls = listOf("https://example.com/a", "https://example.org/a")
+        val opened = mutableListOf<String>()
+        val source = Fetcher { opened += it; byteArrayOf(1).inputStream() }
+        val destination = tmp.newFile()
+        assertThrows(IOException::class.java) {
+            downloadVerified(source, Artifact(urls, 1, ""), destination) { throw IOException("cancelled") }
+        }
+        assertEquals(listOf(urls.first()), opened)
+        assertFalse(destination.exists())
+    }
+
     @Before
     fun setUp() {
         keys = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()

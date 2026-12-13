@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.sp
 import dev.antite.browser.Browser
 import dev.antite.browser.R
 import dev.antite.browser.data.MediaVault
+import dev.antite.browser.data.document
 import dev.antite.browser.data.VaultEntryId
 import dev.antite.browser.data.VaultFolderId
 import dev.antite.browser.data.VaultIndex
@@ -127,7 +128,6 @@ fun VaultScreen(b: Browser, shown: Boolean) {
     BackHandler(enabled = shown && viewer == null && selected.isEmpty() && folder != null) {
         folder = folders.firstOrNull { it.id == folder }?.parent
     }
-    // Only pictures and videos open inside; other files can be restored to downloads or deleted.
     val viewable = remember(found) { found.filter(::viewable) }
     val drop = remember { FolderDrop() }
     val root = remember { arrayOfNulls<LayoutCoordinates>(1) }
@@ -154,7 +154,9 @@ fun VaultScreen(b: Browser, shown: Boolean) {
         val viewing = viewer?.takeIf { b.vaultAccess.open }
         if (viewing != null) {
             BackHandler(enabled = shown) { viewer = null }
-            VaultViewer(b, viewing, { viewer = null }, viewable)
+            val kind = viewing.document()
+            if (kind != null) VaultDocumentViewer(b, viewing, kind) { viewer = null }
+            else VaultViewer(b, viewing, { viewer = null }, viewable)
         }
     }
 }
@@ -181,7 +183,7 @@ private fun VaultGrid(
         if (selecting) T.vaultSelected(count = s.selected.size) else T.vaultTitle,
         { if (selecting) onSelect(emptySet()) else b.overlay = dev.antite.browser.Overlay.NONE },
         actions = {
-            if (!b.vaultAccess.open) return@PageScaffold
+            if (!b.vaultAccess.open || b.mediaVault.indexUnreadable) return@PageScaffold
             if (selecting) {
                 IconBtn(R.drawable.ic_select_all, T.vaultSelectAll) { onSelect(s.found.map { it.id }.toSet<VaultEntryId>() + subfolders.map { it.id }) }
                 IconBtn(R.drawable.ic_folder, T.vaultToFolder) { b.vaultMove(chosen()) { onSelect(emptySet()) } }
@@ -207,6 +209,10 @@ private fun VaultGrid(
                     TextButton(onClick = { b.vaultAccess.unlock() }) { Text(T.vaultUnlock, color = p.accent) }
                 }
             }
+            return@PageScaffold
+        }
+        if (b.mediaVault.indexUnreadable) {
+            note(T.vaultIndexUnreadable)
             return@PageScaffold
         }
         item { SearchField(s.filter, onFilter) }
@@ -255,7 +261,7 @@ private fun VaultGrid(
                                 when {
                                     selecting -> toggle(i.id)
                                     i.id in b.mediaVault.pending -> b.toast(T.vaultEncrypting)
-                                    viewable(i) -> open(i)
+                                    viewable(i) || i.document() != null -> open(i)
                                     else -> onSelect(setOf(i.id))
                                 }
                             },

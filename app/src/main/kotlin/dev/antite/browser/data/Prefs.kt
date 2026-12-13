@@ -33,7 +33,7 @@ object Options {
         "https://suggestqueries.google.com/complete/search?client=firefox&q=",
         "https://suggest.yandex.ru/suggest-ff.cgi?part=",
         "https://api.bing.com/osjson.aspx?query=",
-        "https://duckduckgo.com/ac/?type=list&q=",
+        null,
     )
     val tracking get() = listOf(
         Option(T.trackingStandard, TrackingProtection.STANDARD),
@@ -200,7 +200,9 @@ class Prefs(val sp: SharedPreferences, private val systemDark: () -> Boolean) {
 
     fun serviceEnabled(s: BackgroundService) = bool(serviceKey(s.id), s.defaultEnabled)
 
-    fun engineSettings(perms: SitePerms, services: List<BackgroundService>): EngineSettings {
+    val tracking get() = Options.tracking[index("tracking", Options.tracking, 0)].value
+
+    fun engineSettings(perms: SiteDefaults, services: List<BackgroundService>): EngineSettings {
         return EngineSettings(
             colorScheme = theme,
             fontScale = pick("font", Options.fonts, 2, CustomValues.fontScale),
@@ -209,7 +211,7 @@ class Prefs(val sp: SharedPreferences, private val systemDark: () -> Boolean) {
             globalPrivacyControl = bool("gpc", true),
             doNotTrack = bool("dnt", false),
             httpsOnly = bool("httpsOnly", false),
-            tracking = Options.tracking[index("tracking", Options.tracking, 0)].value,
+            tracking = tracking,
             cookies = Options.cookies[index("cookies", Options.cookies, 0)].value,
             stripTrackingParams = bool("strip", true),
             fingerprinting = Options.fingerprint[index("fingerprint", Options.fingerprint, 0)].value,

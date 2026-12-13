@@ -8,9 +8,10 @@ from urllib.parse import unquote
 class ReportServer:
     """Serves fixed pages and collects what they send to /report?..."""
 
-    def __init__(self, port, pages, rates=None):
-        """rates: path -> bytes per second, to send that page slowly."""
+    def __init__(self, port, pages, rates=None, delays=None):
+        """rates: bytes per second by path. delays: seconds before responding by path."""
         rates = rates if rates is not None else {}
+        delays = delays if delays is not None else {}
         self.port = port
         self.reports = queue.Queue()
         self.requests = []
@@ -20,6 +21,9 @@ class ReportServer:
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
                 requests.append(self.path)
+                delay = delays.get(self.path.split("?")[0], 0)
+                if delay:
+                    time.sleep(delay)
                 if self.path.startswith("/report?"):
                     reports.put(unquote(self.path[len("/report?"):]))
                     body = b"ok"
@@ -30,11 +34,11 @@ class ReportServer:
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 rate = rates.get(self.path.split("?")[0])
-                if not rate:
-                    self.wfile.write(body)
-                    return
                 step = 64 * 1024
                 try:
+                    if not rate:
+                        self.wfile.write(body)
+                        return
                     for i in range(0, len(body), step):
                         self.wfile.write(body[i:i + step])
                         time.sleep(step / rate)

@@ -11,6 +11,20 @@ class CsvTest {
     private fun reader(s: String) = BufferedReader(StringReader(s))
 
     @Test
+    fun exportCountsUnreadableRowsAndPropagatesWriteFailures() {
+        val out = java.io.ByteArrayOutputStream()
+        val writer = Csv.PasswordWriter(out)
+        writer.add("example.com", "https://example.com/", "first", null)
+        writer.add("example.com", "https://example.com/", "second", "a,b")
+        assertEquals(Csv.Exported(1, 1), writer.finish())
+        assertEquals("name,url,username,password,note\nexample.com,https://example.com/,second,\"a,b\",\n", out.toString("UTF-8"))
+        val broken = Csv.PasswordWriter(object : java.io.OutputStream() {
+            override fun write(b: Int) = throw java.io.IOException("disk full")
+        })
+        assertThrows(java.io.IOException::class.java) { broken.finish() }
+    }
+
+    @Test
     fun readsChromeExport() {
         val r = reader("name,url,username,password,note\r\nexample.com,https://example.com/,user,\"p,a\"\"ss\",\r\n")
         assertEquals(listOf("name", "url", "username", "password", "note"), Csv.readRow(r))

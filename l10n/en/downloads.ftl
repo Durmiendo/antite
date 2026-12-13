@@ -40,3 +40,4 @@ dl-vault-done = Saved in the secure storage
 dl-vault-deferred = The file was downloaded. It will appear in secure storage after you unlock it.
 dl-vault-index-failed = The file was downloaded but could not be added to the secure storage list. Unlock secure storage again or restart the browser to retry.
 download-failure-length = The download is incomplete
+download-failure-partial-file = An incomplete file remains in the chosen folder. You can delete it in your file manager.

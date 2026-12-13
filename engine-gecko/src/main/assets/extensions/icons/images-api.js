@@ -1,5 +1,7 @@
 var antiteImages = class extends ExtensionAPI {
   onStartup() {
+    const { ProxyFilter } = ChromeUtils.importESModule("resource://android/assets/extensions/icons/ProxyFilter.sys.mjs");
+    this.proxy = new ProxyFilter();
     ChromeUtils.registerWindowActor("AntiteImage", {
       allFrames: true,
       messageManagerGroups: ["browsers"],
@@ -14,6 +16,7 @@ var antiteImages = class extends ExtensionAPI {
   }
 
   onShutdown() {
+    this.proxy.close();
     ChromeUtils.unregisterWindowActor("AntiteImage");
   }
 };

@@ -102,6 +102,7 @@ class Categories(private val context: Context, private val prefs: Prefs) {
     fun delete(c: TabCategory) {
         if (loadError != null) return
         list.remove(c)
+        prefs.edit { remove(PageProxies.key(c.id)) }
         c.icon?.let { File(dir, it).delete() }
         save()
     }

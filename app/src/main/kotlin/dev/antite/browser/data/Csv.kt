@@ -15,6 +15,32 @@ object Csv {
     class MissingHeader : IOException("missing URL or password column")
     data class Imported(val count: Int, val skipped: Int)
 
+    data class Exported(val count: Int, val skipped: Int)
+
+    internal class PasswordWriter(out: java.io.OutputStream) {
+        private val writer = out.bufferedWriter(Charsets.UTF_8)
+        private var count = 0
+        private var skipped = 0
+
+        init {
+            writer.write("name,url,username,password,note\n")
+        }
+
+        fun add(host: String?, origin: String?, username: String?, password: String?) {
+            if (password == null) {
+                skipped++
+                return
+            }
+            writer.write(row(host, origin, username, password, ""))
+            count++
+        }
+
+        fun finish(): Exported {
+            writer.flush()
+            return Exported(count, skipped)
+        }
+    }
+
     private enum class Field { START, TEXT, QUOTED, CLOSED }
 
     internal class Rows(private val input: BufferedReader) {

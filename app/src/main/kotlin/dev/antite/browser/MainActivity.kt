@@ -35,6 +35,7 @@ import dev.antite.browser.data.Tab
 import dev.antite.browser.engine.EngineSetupActivity
 import dev.antite.browser.engine.Engines
 import dev.antite.browser.l10n.T
+import dev.antite.browser.platform.AndroidRuntime
 import dev.antite.browser.service.DownloadService
 import dev.antite.browser.service.MediaService
 import dev.antite.browser.ui.AntiteTheme
@@ -89,7 +90,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(state: Bundle?) {
-        TabTiming.configure(intent)
+        if (BuildConfig.TAB_TIMING) TabTiming.configure(intent?.getStringExtra("tabTimingDelay"))
         TabTiming.mark("activity.begin")
         super.onCreate(state)
         StrictModeSetup.enableIfDebuggable(this)
@@ -104,6 +105,17 @@ class MainActivity : ComponentActivity() {
             startActivity(Intent(this, EngineSetupActivity::class.java).putExtras(intent))
             finish()
             return
+        }
+        if (engine !is dev.antite.engine.PageNetwork &&
+            dev.antite.browser.data.PageProxies.configured(dev.antite.browser.data.Prefs(this))) {
+            android.widget.Toast.makeText(this, dev.antite.browser.l10n.T.proxyUpdate, android.widget.Toast.LENGTH_LONG).show()
+            startActivity(Intent(this, EngineSetupActivity::class.java).putExtra("requireProxy", true))
+            finish()
+            return
+        }
+        if (engine is dev.antite.engine.PageNetwork) {
+            val prefs = dev.antite.browser.data.Prefs(applicationContext)
+            engine.proxyStatus { dev.antite.browser.data.PageProxies.configured(prefs) }
         }
         browser = TabTiming.stage("browser") { Browser(this, engine) }
         pip.register()
@@ -138,6 +150,7 @@ class MainActivity : ComponentActivity() {
                 WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
             )
         }
+        if (BuildConfig.TAB_TIMING) AndroidRuntime.traceFirstDraw(window.decorView)
         TabTiming.mark("activity.end")
     }
 
@@ -189,6 +202,13 @@ class MainActivity : ComponentActivity() {
         if (!::browser.isInitialized) return
         browser.captureThumb(browser.current)
         browser.saveNow()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (::browser.isInitialized && AndroidRuntime.memoryPressure(level)) {
+            browser.trimPreviews()
+        }
     }
 
     override fun onStop() {

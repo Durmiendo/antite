@@ -87,6 +87,8 @@ class MediaVault(
     // Files still waiting for their encryption or for the new cipher; they cannot be opened meanwhile.
     var pending by mutableStateOf(emptySet<VaultFileId>())
         private set
+    var indexUnreadable by mutableStateOf(false)
+        private set
     var failedDownloads by mutableIntStateOf(0)
         private set
     val revision = mutableIntStateOf(0)
@@ -122,6 +124,7 @@ class MediaVault(
     private fun show() {
         items = core.items
         folders = core.folders
+        indexUnreadable = core.unreadable
         failedDownloads = core.failedDownloads
     }
 
@@ -188,20 +191,27 @@ class MediaVault(
 
     // Puts every file under the given cipher, one at a time, then replaces the data key so the old file keys die.
     // Whether a file of the open vault is still sealed with another cipher than target.
-    fun waitsForCipher(target: Cipher256): Boolean = items.any { core.cipherOf(it).let { c -> c != null && c != target } }
+    fun waitsForCipher(target: Cipher256): Boolean = items.any { core.cipherOf(it).let { c -> c != target } }
 
-    fun recrypt(target: Cipher256, done: () -> Unit = {}) {
+    fun recrypt(target: Cipher256, done: (Throwable?) -> Unit = {}) {
         io.launch {
+            var failure: Throwable? = null
             val todo = items.filter { core.cipherOf(it).let { c -> c != null && c != target } }
             pending = pending + todo.map { it.id }
             for (item in todo) {
-                catching { core.recrypt(item, target) }.onFailure { Log.w("Antite", "vault file ${item.id} not re-encrypted", it) }
+                catching { core.recrypt(item, target) }.onFailure {
+                    failure = failure ?: it
+                    Log.w("Antite", "vault file ${item.id} not re-encrypted", it)
+                }
                 show()
                 pending = pending - item.id
                 refresh()
             }
-            catching { core.saveRotated() }.onFailure { Log.w("Antite", "vault key not replaced", it) }
-            main.post(done)
+            if (opened && failure == null) catching { core.saveRotated() }.onFailure {
+                failure = it
+                Log.w("Antite", "vault key not replaced", it)
+            }
+            main.post { done(failure) }
             refresh()
         }
     }

@@ -36,6 +36,14 @@ object VaultIndex {
         }
     }
 
+    internal fun fileAad(id: VaultFileId) = "antite-vault-file-$id".encodeToByteArray()
+
+    internal fun fileKey(vaultKey: CoreKey, id: VaultFileId, box: ByteArray?, raw: Boolean = false): CoreKey {
+        if (box == null) throw IOException("no key for vault file $id")
+        if (raw) return CoreKey.import(box.copyOf())
+        return CoreKey.unwrap(vaultKey, box, fileAad(id)) ?: throw IOException("vault file $id key damaged")
+    }
+
     // The length of the JSON, the JSON, then id, length and box of the key of every file. Keys stay out of the JSON.
     fun encode(items: List<Item>, folders: List<Folder>, boxes: Map<VaultFileId, ByteArray>, downloads: List<Item> = emptyList()): ByteArray {
         val json = JSONObject().put("v", VERSION).put("items", itemsJson(items)).put("folders", foldersJson(folders)).apply {

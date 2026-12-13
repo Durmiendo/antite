@@ -13,7 +13,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from device import PACKAGE, Device  # noqa: E402
-from nav import chip_count, open_category_settings, open_switcher, to_browser  # noqa: E402
+from nav import chip_count, long_press, open_category_settings, open_switcher, to_browser  # noqa: E402
 from prefs import no_tabs, set_prefs  # noqa: E402
 from server import ReportServer  # noqa: E402
 
@@ -24,6 +24,7 @@ NAME = "Secret"
 TITLE = f"Sekret{int(time.time()) % 100000}"
 PAGE = f"<!doctype html><title>{TITLE}</title><meta name=viewport content='width=device-width'><h1>page</h1>".encode()
 LOCKED = f"Категория «{NAME}» заблокирована"
+PIN_TITLE = "Category tile"
 
 
 def toolbar_count(d):
@@ -44,10 +45,15 @@ def enter_pin(d):
     time.sleep(2.5)
 
 
+def prompt_focused(d):
+    focus = d.shell("dumpsys window | grep mCurrentFocus")
+    return "BiometricPrompt" in focus or "ConfirmLock" in focus
+
+
 def refuse_prompt(d):
     """Back until the unlock prompt is gone: the first press may only close its keyboard."""
     for _ in range(4):
-        if "BiometricPrompt" not in d.shell("dumpsys window | grep mCurrentFocus"):
+        if not prompt_focused(d):
             return
         d.shell("input keyevent BACK")
         time.sleep(1.5)
@@ -84,6 +90,33 @@ def delete_category(d):
     to_browser(d)
 
 
+def check_new_tab_pages(d):
+    d.tap("Меню", exact=True)
+    d.tap("Новая вкладка", exact=True)
+    d.wait("Несортированные", exact=True)
+    for _ in range(5):
+        d.shell("input swipe 900 850 150 850 280")
+        if d.find(NAME, exact=True) is not None:
+            break
+    d.wait(NAME, exact=True)
+    d.tap("Добавить", exact=True)
+    d.tap("Название", exact=True)
+    d.type(PIN_TITLE)
+    d.tap("Адрес, например example.com", exact=True)
+    d.type("https://example.com/")
+    d.shell("input keyevent BACK")
+    d.tap("Сохранить", exact=True)
+    d.wait(PIN_TITLE, exact=True)
+    d.shell("input swipe 150 850 900 850 280")
+    time.sleep(1)
+    if d.find(PIN_TITLE, exact=True) is not None:
+        d.fail("a pin is visible outside its category")
+    d.shell("input swipe 900 850 150 850 280")
+    d.wait(PIN_TITLE, exact=True)
+    long_press(d, PIN_TITLE)
+    d.tap("Открепить", exact=True)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--serial", required=True)
@@ -95,7 +128,7 @@ def main():
     d.shell(f"locksettings set-pin {PIN}")
     try:
         no_tabs(d)
-        set_prefs(d, {"tabCountEach": True})
+        set_prefs(d, {"tabCountEach": True, "tabShowAll": True, "defaultBrowserNever": True})
         # A plain page of our own: over a heavy site the screen dump comes without the browser's menu.
         d.launch(f"http://localhost:{PORT}/quiet")
         d.wait("Меню", timeout=60, exact=True)
@@ -145,21 +178,25 @@ def main():
         d.wait("✓ Разблокировка телефона", exact=True)
         to_browser(d)
 
-        print("3. after leaving the browser the page is covered")
+        print("3. on return the browser asks for authentication immediately")
         d.shell("input keyevent HOME")
         time.sleep(2)
         d.shell(f"am start -n {PACKAGE}/.MainActivity")
         time.sleep(2)
-        if "keyguard" in d.top_activity().lower():
-            enter_pin(d)
-        d.wait(LOCKED, exact=True)
+        if not prompt_focused(d):
+            d.fail("the browser did not request authentication on return")
+        refuse_prompt(d)
+        d.wait("Меню", exact=True)
+        if d.find(TITLE) is not None or d.find(LOCKED, exact=True) is not None:
+            d.fail("cancellation did not return to an available tab")
         bar = toolbar_count(d)
         print(f"  toolbar count {bar_open} -> {bar}")
         if bar_open is None or bar != bar_open - 1:
             d.fail(f"the toolbar count includes the locked tab: {bar_open} -> {bar}")
 
         print("4. the switcher shows the lock on its page and no tab of it in \"Все\"")
-        d.tap("Открыть список вкладок", exact=True)
+        open_switcher(d)
+        d.tap(NAME, exact=True)
         time.sleep(3)
         # The category's page asks for the unlock by itself; refused here.
         refuse_prompt(d)
@@ -185,6 +222,30 @@ def main():
             d.fail("still locked after the PIN")
         d.tap(TITLE)
         time.sleep(1.5)
+
+        print("6. a pin appears only on its category's start page")
+        check_new_tab_pages(d)
+
+        print("7. a cold start asks again; the configured fallback opens an uncategorized tab")
+        d.shell("input keyevent HOME")
+        time.sleep(2)
+        set_prefs(d, {"categoryUnlockFallback": 1})
+        d.launch()
+        time.sleep(2)
+        if not prompt_focused(d):
+            d.fail("the browser did not request authentication on cold start")
+        refuse_prompt(d)
+        d.wait("Несортированные", exact=True)
+
+        print("8. Lock in the category menu hides the tabs immediately")
+        open_switcher(d)
+        d.tap(NAME, exact=True)
+        enter_pin(d)
+        d.wait(TITLE, exact=True)
+        long_press(d, NAME)
+        d.tap("Заблокировать", exact=True)
+        if chip_count(d, NAME) is not None or d.find(TITLE, exact=True) is not None:
+            d.fail("the category remains visible after a manual lock")
     finally:
         try:
             # A new tab outside the category: its locked page would cover the toolbar.
@@ -193,7 +254,7 @@ def main():
             d.wait("Меню", timeout=60, exact=True)
             time.sleep(2)
             delete_category(d)
-            set_prefs(d, {"tabCountEach": None})
+            set_prefs(d, {"tabCountEach": None, "tabShowAll": None, "defaultBrowserNever": None, "categoryUnlockFallback": None})
         finally:
             d.shell(f"locksettings clear --old {PIN}", check=False)
             server.close()

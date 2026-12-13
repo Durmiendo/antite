@@ -13,7 +13,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from device import PACKAGE, Device  # noqa: E402
 from nav import long_press  # noqa: E402
-from vault import file_action, open_vault, row_actions, new_folder  # noqa: E402
+from vault import file_action, open_vault, new_folder  # noqa: E402
 
 
 
@@ -185,7 +185,7 @@ def main():
         open_vault(d)
         purge(d, f"ex-{stamp}")
         if d.find(FOLDER, exact=True) is not None:
-            row_actions(d, FOLDER, "Удалить папку")
+            file_action(d, FOLDER, "Удалить")
             if d.find("Удалить", exact=True) is not None:
                 d.tap("Удалить", exact=True)
     print("OK")

@@ -51,6 +51,7 @@ class VaultShare : ContentProvider() {
         }
 
         fun revokeAll(context: Context) {
+            PickerSession.revoke()
             val revoked = synchronized(links) {
                 val old = links.keys.toList()
                 links.clear()

@@ -6,6 +6,7 @@ import androidx.lifecycle.lifecycleScope
 import dev.antite.browser.data.CategoryId
 import dev.antite.browser.data.HistoryStore
 import dev.antite.browser.data.TabCategory
+import dev.antite.browser.data.TabStore
 import dev.antite.browser.data.TabsPage
 import dev.antite.browser.data.fallbackTab
 import dev.antite.browser.l10n.T
@@ -127,18 +128,15 @@ private fun Browser.closeCategory(c: TabCategory, keepCurrent: Boolean) {
     }
     val parked = tabs.filter { it.category == c.id }
     parked.forEach { tab ->
-        tab.sessionGeneration++
         media.closeTab(tab.id)
-        tab.engineTab?.close()
-        tab.engineTab = null
+        tab.releaseSession()
         tab.thumb = null
-        tab.thumbRequested = false
         tab.loading = false
     }
     invalidateSealedPages()
     vaultAccess.stopUploads(c.id)
     downloads.closeCategory(c)
-    saveNow()
+    saveNow(forLock = true)
     val version = locks.categoryVersion(c.id)
     activity.lifecycleScope.launch {
         store.awaitWrites()
@@ -236,16 +234,20 @@ internal suspend fun Browser.deleteCategory(c: TabCategory): Boolean {
         return false
     }
     if (!deletingCategories.add(c.id)) return false
+    val version = locks.categoryVersion(c.id)
     try {
-        if (!saveCategoryTabs(c)) return false
-        catching { db.io { ntp.release(c.id.value) } }.onFailure {
-            Log.w("Antite", "category pins not moved", it)
-            toast(T.ntpTilesSaveFailed)
+        val removal = TabStore.Removal(c.id.value, ntp) { ring.unlocked && locks.categoryAccess(c.id, version) }
+        val saved = catching {
+            store.save(tabs, current, required = setOf(HistoryStore.NONE, c.id.value), removal = removal).await()
+        }.onFailure { Log.w("Antite", "category not moved", it) }.getOrDefault(false)
+        if (!saved) {
+            toast(T.tabsSaveFailed)
             return false
         }
-        if (!saveCategoryTabs(c)) return false
+        tabs.filter { it.category == c.id }.forEach { it.category = null }
         categories.delete(c)
         closedTabs.forget(c.id.value)
+        ntp.forget(c.id.value)
         store.forget(c.id.value)
         if (switcherPage == TabsPage.Of(c.id)) switcherPage = TabsPage.Unsorted
         scheduleSave()
@@ -262,23 +264,5 @@ internal suspend fun Browser.deleteCategory(c: TabCategory): Boolean {
         return true
     } finally {
         deletingCategories.remove(c.id)
-    }
-}
-
-private suspend fun Browser.saveCategoryTabs(c: TabCategory): Boolean {
-    while (true) {
-        val moving = tabs.filter { it.category == c.id }
-        if (moving.isEmpty()) return true
-        moving.forEach { it.category = null }
-        val saved = catching { saveNow(setOf(HistoryStore.NONE)).await() }.getOrElse {
-            Log.w("Antite", "category tabs not saved", it)
-            false
-        }
-        if (!saved) {
-            moving.filter { it in tabs && it.category == null }.forEach { it.category = c.id }
-            scheduleSave()
-            toast(T.tabsSaveFailed)
-            return false
-        }
     }
 }

@@ -18,7 +18,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from device import PACKAGE, Device  # noqa: E402
-from vault import open_vault, row_actions, file_action, new_folder  # noqa: E402
+from vault import open_vault, file_action, new_folder  # noqa: E402
 
 FOLDER = "Moved"
 
@@ -136,7 +136,7 @@ def main():
                     time.sleep(1)
             d.shell("input keyevent 4")
             time.sleep(1)
-            row_actions(d, FOLDER, "Удалить папку")
+            file_action(d, FOLDER, "Удалить")
             if d.find("Удалить", exact=True) is not None:
                 d.tap("Удалить", exact=True)
     print("OK")

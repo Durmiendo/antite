@@ -8,6 +8,7 @@ import dev.antite.browser.data.Secure
 import dev.antite.browser.lang.catching
 import dev.antite.browser.l10n.T
 import dev.antite.browser.transfer.BackupNotes
+import dev.antite.browser.transfer.TransferActivity
 import dev.antite.keys.BackupCipher
 import dev.antite.keys.KeyRing
 import dev.antite.keys.SyllablePhrase
@@ -22,6 +23,16 @@ import java.io.InputStream
 // syllables made here; QA.md, how to open the file without the browser, can be saved next to it.
 
 private const val PHRASE_LENGTH = 12
+
+private fun Browser.startTransfer(export: Boolean, uri: Uri, password: CharArray) {
+    captureThumb(current)
+    val secret = password.copyOf()
+    password.fill(' ')
+    saveBeforeLeaving {
+        activity.startActivity(TransferActivity.intent(activity, export, uri, secret))
+        main.postDelayed({ System.exit(0) }, 300)
+    }.invokeOnCompletion { secret.fill(' ') }
+}
 
 internal fun exportAll(b: Browser) {
     val name = "antite-" + java.time.LocalDate.now() + ".antite"
@@ -114,19 +125,41 @@ internal fun checkBackupPassword(input: InputStream, password: CharArray, kdf: K
     input.use { source -> BackupCipher.decrypt(source, password, kdf).use { it.read() } }
 }
 
+internal fun verifiedPassword(typed: String, kdf: KeyRing.Kdf, open: () -> InputStream): CharArray {
+    var candidate = typed.toCharArray()
+    var accepted = false
+    try {
+        try {
+            checkBackupPassword(open(), candidate, kdf)
+        } catch (wrong: WrongPasswordException) {
+            val normalized = backupPassword(typed)
+            val same = normalized.contentEquals(candidate)
+            candidate.fill(' ')
+            candidate = normalized
+            if (same) throw wrong
+            checkBackupPassword(open(), candidate, kdf)
+        }
+        accepted = true
+        return candidate
+    } finally {
+        if (!accepted) candidate.fill(' ')
+    }
+}
+
 internal fun importAll(b: Browser) = b.activity.openDocument(listOf("application/octet-stream")) { uri ->
     if (uri == null) return@openDocument
     b.show(UiDialog.Form(T.transferPasswordOfFile, null, listOf(FormField(T.promptPassword, kind = FormField.Kind.PASSWORD)), T.actionNext, { v ->
-        val password = backupPassword(v[0])
+        val typed = v[0]
         b.activity.lifecycleScope.launch {
-            val error = withContext(Dispatchers.Default) {
+            val result = withContext(Dispatchers.Default) {
                 catching {
-                    checkBackupPassword(b.activity.contentResolver.openInputStream(uri)!!, password, Secure.Argon2)
-                }.exceptionOrNull()?.let { if (it is WrongPasswordException) T.transferWrongPassword else T.transferNotABackup }
+                    verifiedPassword(typed, Secure.Argon2) {
+                        b.activity.contentResolver.openInputStream(uri) ?: throw IOException("backup unavailable")
+                    }
+                }
             }
-            if (error != null) {
-                password.fill(' ')
-                return@launch b.toast(error)
+            val password = result.getOrElse {
+                return@launch b.toast(if (it is WrongPasswordException) T.transferWrongPassword else T.transferNotABackup)
             }
             b.show(UiDialog.Message(T.transferReplaceTitle,
                 T.transferReplaceText,

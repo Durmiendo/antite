@@ -65,6 +65,26 @@ class KeyRingTest {
     }
 
     @Test
+    fun verifyingPasswordChecksEvenAnOpenRingAndDoesNotUnlockIt() {
+        val r = ring().apply { create() }
+        val absent = pw("unused")
+        assertThrows(KeyRing.LockedException::class.java) { r.unlock(absent, verifyOnly = true) }
+        assertArrayEquals(ByteArray(absent.size), absent)
+        r.setMode(KeyRing.Mode.PASSWORD, pw("correct horse"))
+        val bad = pw("wrong")
+        assertTrue(r.unlocked)
+        assertThrows(KeyRing.WrongPasswordException::class.java) { r.unlock(bad, verifyOnly = true) }
+        assertArrayEquals(ByteArray(bad.size), bad)
+        assertTrue(r.unlocked)
+
+        r.lock()
+        val correct = pw("correct horse")
+        r.unlock(correct, verifyOnly = true)
+        assertArrayEquals(ByteArray(correct.size), correct)
+        assertFalse(r.unlocked)
+    }
+
+    @Test
     fun passwordOnlyDoesNotNeedTheDeviceKey() {
         val r = ring().apply { create() }
         r.setMode(KeyRing.Mode.PASSWORD, pw("p"))
@@ -109,6 +129,23 @@ class KeyRingTest {
         // A copy of the old key file left on the disk is of no use any more.
         File(tmp.root, "vault.json").writeText(oldFile)
         assertThrows(IOException::class.java) { ring().key(KeyRing.VAULT) }
+    }
+
+    @Test
+    fun anUnreadableSnapshotDoesNotDiscardItsStagedKey() {
+        val r = ring().apply { create() }
+        var fresh = ByteArray(0)
+        assertThrows(IOException::class.java) {
+            r.rotate(KeyRing.VAULT) { _, staged ->
+                fresh = staged.print()
+                throw IOException("interrupted rotation")
+            }
+        }
+        val again = ring()
+        again.recover(KeyRing.VAULT) { false }
+        assertThrows(IOException::class.java) { again.rotate(KeyRing.VAULT) { _, _ -> error("staged key overwritten") } }
+        again.recover(KeyRing.VAULT) { it.print().contentEquals(fresh) }
+        assertArrayEquals(fresh, again.key(KeyRing.VAULT).print())
     }
 
     @Test

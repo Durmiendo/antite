@@ -6,6 +6,7 @@ import dev.antite.keys.CoreKey
 import dev.antite.keys.Disk
 import dev.antite.keys.EncryptedLog
 import dev.antite.keys.HistoryKeys
+import dev.antite.keys.KeyRing
 import dev.antite.keys.deleteDurably
 import dev.antite.keys.renameDurably
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -32,6 +33,16 @@ class HistoryStore(
         const val NONE = "-"
 
         fun nameOf(category: CategoryId?) = category?.value ?: NONE
+
+        internal fun decode(b: ByteArray): Event? = ProtoBuf.decodeFromByteArray<Rec>(b).let { r ->
+            when (r.kind) {
+                1 -> Event.Visit(r.url, r.title, r.at)
+                2 -> Event.Title(r.url, r.title ?: "")
+                3 -> Event.Delete(r.url)
+                5 -> Event.Page(r.url, r.title, r.visits, r.at)
+                else -> null
+            }
+        }
     }
 
     @Serializable
@@ -53,16 +64,6 @@ class HistoryStore(
         is Event.Delete -> Rec(3, e.url)
         is Event.Page -> Rec(5, e.url, e.title, e.last, e.visits)
     })
-
-    private fun decode(b: ByteArray): Event? = ProtoBuf.decodeFromByteArray<Rec>(b).let { r ->
-        when (r.kind) {
-            1 -> Event.Visit(r.url, r.title, r.at)
-            2 -> Event.Title(r.url, r.title ?: "")
-            3 -> Event.Delete(r.url)
-            5 -> Event.Page(r.url, r.title, r.visits, r.at)
-            else -> null
-        }
-    }
 
     private fun file(name: String) = File(dir, "$name.log")
 
@@ -130,14 +131,21 @@ class HistoryStore(
 
     // Every log with a record sealed in another cipher than the current one written again, all in the current one.
     @Synchronized
-    fun recrypt() {
+    fun recrypt(): Boolean {
         val target = cipher()
+        var complete = true
         for (name in names()) {
-            val b = book(name)
+            val b = try {
+                book(name)
+            } catch (e: KeyRing.LockedException) {
+                complete = false
+                continue
+            }
             if (b.log.ciphers.all { it == target }) continue
             b.log.rewrite(b.index.snapshot().map(::encode))
             b.index.compacted()
         }
+        return complete
     }
 
     // Whether any log read so far holds a record in another cipher than the current one.

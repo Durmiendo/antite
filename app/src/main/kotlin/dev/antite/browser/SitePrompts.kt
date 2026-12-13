@@ -113,7 +113,7 @@ internal fun Browser.onPrompt(t: Tab, p: Prompt, valid: () -> Boolean) {
                 DialogButton(T.vaultTitle) { chosen = true; vaultAccess.unlock(cancelled = p::dismiss) { pickVaultFiles(t, p, valid) } },
             ), onDismiss = { if (!chosen) p.dismiss() }))
         }
-        is Prompt.SaveLogin -> AutofillPrompts.saveLogin(this, p)
+        is Prompt.SaveLogin -> AutofillPrompts.saveLogin(this, t.category, p, valid)
         // Like Chrome, saved logins and a strong password are offered above the keyboard; typing ignores them.
         is Prompt.SelectLogin -> if (t !== current) p.dismiss() else {
             dismissLoginOffer()

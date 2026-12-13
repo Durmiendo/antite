@@ -44,6 +44,29 @@ class TabStoreTest {
     private fun onDisk(): String = tmp.root.walkTopDown().filter { it.isFile }.joinToString("\n") { String(it.readBytes(), Charsets.ISO_8859_1) }
 
     @Test
+    fun failedLockSaveRestoresLatestStateOnlyWithTheKey() = kotlinx.coroutines.runBlocking {
+        val s = store()
+        val t = Tab.create(false).apply { category = work; url = "https://example.com/old" }
+        s.load(all)
+        assertTrue(s.save(listOf(t), t).await())
+        val blocked = File(tmp.root, "tabs/work.tabs.tmp")
+        assertTrue(blocked.mkdir())
+        t.url = "https://example.com/new"
+        assertFalse(s.save(listOf(t), t, forLock = true).await())
+        assertTrue(s.pending())
+        s.unload()
+        locked += "work"
+        assertTrue(s.load(all).tabs.isEmpty())
+        locked.clear()
+        assertTrue(blocked.delete())
+        val latest = s.load(all).tabs.single().tab
+        assertEquals(t.url, latest.url)
+        assertTrue(s.save(listOf(latest), latest).await())
+        assertFalse(s.pending())
+        assertEquals(t.url, store().load(all).tabs.single().tab.url)
+    }
+
+    @Test
     fun tabsComeBackAsTheyWereAndNothingIsInTheOpen() {
         val a = Tab.create(false).apply {
             url = "https://a.example/"; title = "A"; state = "{s}"; desktop = true; category = work; container = ContainerId("c1"); lastUsed = 5

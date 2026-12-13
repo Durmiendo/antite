@@ -39,7 +39,7 @@ def row_actions(d, name, action):
 
 
 def file_action(d, name, action):
-    """A file of the storage: a long press selects it, "Ещё" of the selection holds every action."""
+    """Long press selects a vault file or folder. The selection menu holds its actions."""
     for _ in range(3):
         long_press(d, name)
         more = [n for n in d.nodes() if n.get("content-desc") == "Ещё"]

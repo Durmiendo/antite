@@ -216,7 +216,10 @@ fun LibraryScreen(b: Browser, shown: Boolean) {
         LibraryKind.CLOSED -> change { b.closedTabs.clear(b.historyCategories()) }
         LibraryKind.DOWNLOADS -> b.confirm(T.libraryClearDownloads, T.actionClear) {
             val access = b.openCategories().filterNotNull().associateWith(b.locks::categoryVersion)
-            change { clearDownloads(access.filter { (id, version) -> b.locks.categoryAccess(id, version) }.keys) }
+            change {
+                val known = if (b.categories.loadError == null) b.categories.list.mapTo(HashSet()) { it.id } else null
+                clearDownloads(access.filter { (id, version) -> b.locks.categoryAccess(id, version) }.keys, known)
+            }
         }
         LibraryKind.BOOKMARKS -> {}
     }

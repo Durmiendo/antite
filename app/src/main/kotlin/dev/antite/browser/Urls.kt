@@ -8,6 +8,11 @@ object Urls {
 
     fun isBlank(url: String?) = url.isNullOrEmpty() || url == "about:blank"
 
+    fun canSuggest(text: String): Boolean {
+        val first = text.substringBefore(' ')
+        return first.isNotEmpty() && first.none { it in ".:/@?#[]" } && !text.contains("://")
+    }
+
     private val TYPED_SCHEMES = setOf("http", "https", "about", "data", "moz-extension")
 
     // What may be opened from the address bar or a saved address: no javascript: (runs in the open page) or file:.

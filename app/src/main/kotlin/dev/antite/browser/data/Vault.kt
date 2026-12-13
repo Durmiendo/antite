@@ -206,9 +206,7 @@ class Vault private constructor(private val context: Context) : SQLiteOpenHelper
             arrayOf(hostOf(origin), username ?: ""),
         ).use { if (it.moveToFirst()) SavedLogin(it.getString(0), it.getString(1), it.getString(2), it.getLong(3)) else null }
 
-    fun saveLogin(e: Login) = saveLogin(e, strict = false)
-
-    private fun saveLogin(e: Login, strict: Boolean) {
+    fun saveLogin(e: Login) {
         if (e.origin.isEmpty() || e.password.isEmpty()) return
         val now = System.currentTimeMillis()
         val v = ContentValues().apply {
@@ -225,7 +223,7 @@ class Vault private constructor(private val context: Context) : SQLiteOpenHelper
         if (id != null && db.update("logins", v, "guid=?", arrayOf(id)) > 0) return
         v.put("guid", id ?: newGuid())
         v.put("created", now)
-        if (strict) db.insertOrThrow("logins", null, v) else db.insert("logins", null, v)
+        db.insertOrThrow("logins", null, v)
     }
 
     fun editLogin(guid: String, username: String, password: String) {
@@ -280,7 +278,7 @@ class Vault private constructor(private val context: Context) : SQLiteOpenHelper
         val db = writableDatabase
         if (a.guid != null && db.update("addresses", v, "guid=?", arrayOf(a.guid)) > 0) return
         v.put("guid", a.guid ?: newGuid())
-        db.insert("addresses", null, v)
+        db.insertOrThrow("addresses", null, v)
     }
 
     fun deleteAddress(guid: String) {
@@ -319,7 +317,7 @@ class Vault private constructor(private val context: Context) : SQLiteOpenHelper
         val db = writableDatabase
         if (card.guid != null && db.update("cards", v, "guid=?", arrayOf(card.guid)) > 0) return
         v.put("guid", card.guid ?: newGuid())
-        db.insert("cards", null, v)
+        db.insertOrThrow("cards", null, v)
     }
 
     fun deleteCard(guid: String) {
@@ -356,7 +354,7 @@ class Vault private constructor(private val context: Context) : SQLiteOpenHelper
         val db = writableDatabase
         db.beginTransaction()
         try {
-            val result = Csv.importPasswords(input) { saveLogin(it, strict = true) }
+            val result = Csv.importPasswords(input) { saveLogin(it) }
             db.setTransactionSuccessful()
             return result
         } finally {
@@ -364,18 +362,13 @@ class Vault private constructor(private val context: Context) : SQLiteOpenHelper
         }
     }
 
-    fun exportCsv(out: OutputStream): Int {
-        val w = out.bufferedWriter(Charsets.UTF_8)
-        w.write("name,url,username,password,note\n")
-        var n = 0
+    fun exportCsv(out: OutputStream): Csv.Exported {
+        val writer = Csv.PasswordWriter(out)
         readableDatabase.rawQuery("SELECT host, origin, username, password FROM logins ORDER BY host", null).use { c ->
             while (c.moveToNext()) {
-                val pass = decrypt(c.getString(3)) ?: continue
-                w.write(Csv.row(c.getString(0), c.getString(1), c.getString(2), pass, ""))
-                n++
+                writer.add(c.getString(0), c.getString(1), c.getString(2), decrypt(c.getString(3)))
             }
         }
-        w.flush()
-        return n
+        return writer.finish()
     }
 }

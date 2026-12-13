@@ -39,11 +39,15 @@ internal class GeckoTab(
     open: Boolean,
 ) : EngineTab {
     val session: GeckoSession
+    private val route = callbacks as? dev.antite.engine.PageRoute
+    private val proxy: org.mozilla.geckoview.SessionProxy
+
     private val pageMessages = GeckoPageMessages(callbacks, engine.main)
 
     init {
         val b = GeckoSessionSettings.Builder()
             .usePrivateMode(options.privateMode)
+            .useTrackingProtection(engine.trackingEnabled)
             .allowJavascript(options.javascript)
         if (options.desktopMode) {
             b.userAgentMode(GeckoSessionSettings.USER_AGENT_MODE_DESKTOP)
@@ -51,20 +55,25 @@ internal class GeckoTab(
         }
         options.container?.takeIf { !options.privateMode }?.let { b.contextId(it) }
         session = GeckoSession(b.build())
+        proxy = org.mozilla.geckoview.SessionProxy(session, route, engine.proxyFilter, engine.main)
         attach()
         engine.register(this)
         if (open) {
             session.open(engine.runtime)
-            val state = options.state
-            val restored = state != null && try {
-                val parsed = GeckoSession.SessionState.fromString(state)
-                if (parsed != null) session.restoreState(parsed)
-                parsed != null
-            } catch (e: Exception) {
-                false
-            }
-            if (!restored) session.loadUri(options.url?.takeIf { it.isNotEmpty() } ?: "about:blank")
+            proxy.navigate { restore(options) }
         }
+    }
+
+    private fun restore(options: TabOptions) {
+        val state = options.state
+        val restored = state != null && try {
+            val parsed = GeckoSession.SessionState.fromString(state)
+            if (parsed != null) session.restoreState(parsed)
+            parsed != null
+        } catch (e: Exception) {
+            false
+        }
+        if (!restored) session.loadUri(options.url?.takeIf { it.isNotEmpty() } ?: "about:blank")
     }
 
     companion object {
@@ -104,16 +113,19 @@ internal class GeckoTab(
             if (session.settings.allowJavascript != value) session.settings.allowJavascript = value
         }
 
-    override fun load(url: String) = session.loadUri(url)
+    override fun load(url: String) = proxy.navigate { session.loadUri(url) }
 
-    override fun reload(bypassCache: Boolean) =
+    override fun reload(bypassCache: Boolean) = proxy.navigate {
         if (bypassCache) session.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE) else session.reload()
+    }
 
-    override fun stop() = session.stop()
+    override fun stop() {
+        proxy.stop()
+        session.stop()
+    }
 
-    override fun goBack() = session.goBack()
-
-    override fun goForward() = session.goForward()
+    override fun goBack() = proxy.navigate { session.goBack() }
+    override fun goForward() = proxy.navigate { session.goForward() }
 
     override fun setPriority(high: Boolean) =
         session.setPriorityHint(if (high) GeckoSession.PRIORITY_HIGH else GeckoSession.PRIORITY_DEFAULT)
@@ -154,6 +166,7 @@ internal class GeckoTab(
     }
 
     override fun close() {
+        proxy.close()
         pageMessages.close()
         engine.unregister(this)
         session.close()
@@ -171,6 +184,10 @@ internal class GeckoTab(
 
             override fun onLoadRequest(s: GeckoSession, request: GeckoSession.NavigationDelegate.LoadRequest):
                 GeckoResult<AllowOrDeny>? {
+                if (!engine.proxyFilter.ready && route?.proxy() != null) {
+                    route.proxyUnavailable()
+                    return GeckoResult.deny()
+                }
                 javascript = callbacks.allowJavascript(request.uri)
                 return null
             }
@@ -183,6 +200,7 @@ internal class GeckoTab(
             ) = callbacks.onLocationChange(url ?: "")
 
             override fun onLoadError(s: GeckoSession, uri: String?, error: WebRequestError): GeckoResult<String>? {
+                if (error.category == WebRequestError.ERROR_CATEGORY_PROXY) route?.proxyUnavailable()
                 val kind = when {
                     error.code == WebRequestError.ERROR_HTTPS_ONLY -> LoadError.HTTPS_ONLY
                     error.code == WebRequestError.ERROR_UNKNOWN_HOST -> LoadError.HOST_NOT_FOUND
@@ -210,7 +228,7 @@ internal class GeckoTab(
             }
 
             override fun onNewSession(s: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
-                if (!callbacks.active()) return null
+                if (!callbacks.active() || (!engine.proxyFilter.ready && route?.proxy() != null)) return null
                 return GeckoResult.fromValue((callbacks.onNewTab(uri) { opts, cb -> GeckoTab(engine, opts, cb, open = false) } as GeckoTab).session)
             }
         }

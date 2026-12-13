@@ -4,7 +4,10 @@ import android.net.Uri
 import androidx.lifecycle.lifecycleScope
 import dev.antite.browser.data.SitePerms
 import dev.antite.browser.data.Tab
+import dev.antite.browser.data.PageProxies
 import dev.antite.browser.l10n.T
+import dev.antite.engine.PageRoute
+import dev.antite.engine.PageProxy
 import dev.antite.browser.ui.paletteOf
 import dev.antite.engine.AndroidPermissionRequest
 import dev.antite.engine.ContentPermissionRequest
@@ -23,7 +26,37 @@ import dev.antite.engine.TranslationState
 import kotlinx.coroutines.launch
 
 // Engine events of one tab, turned into the browser's state.
-internal class TabSession(private val b: Browser, val t: Tab) : TabCallbacks {
+internal class TabSession(private val b: Browser, val t: Tab) : TabCallbacks, PageRoute {
+    private var routeKey = ""
+    private var routeBox = ""
+    private var route: PageProxy? = null
+
+    override fun proxy(): PageProxy? {
+        if (!active()) return PageProxy.BLOCK
+        val key = PageProxies.source(b.prefs, t.category)
+        val box = b.prefs.string(key, "")
+        if (box == PageProxies.DIRECT || box.isEmpty()) {
+            route = null
+            routeKey = ""
+            return if (box.isEmpty()) null else PageProxy.DIRECT
+        }
+        if (!b.ring.unlocked) {
+            route = null
+            routeKey = ""
+            return PageProxy.BLOCK
+        }
+        if (key != routeKey || box != routeBox || route === PageProxy.BLOCK) {
+            routeKey = key
+            routeBox = box
+            route = PageProxies.read(b.prefs, key, b.ring)
+        }
+        return route
+    }
+
+    override fun proxyUnavailable() {
+        if (active() && t === b.current) b.toast(T.proxyUnavailable)
+    }
+
     private val sessionGeneration = t.sessionGeneration
     private var documentGeneration = 0
 
@@ -46,6 +79,7 @@ internal class TabSession(private val b: Browser, val t: Tab) : TabCallbacks {
     }
 
     override fun onLocationChange(url: String) {
+        if (b.current === t) TabTiming.mark("gecko.location")
         if (!active() || skipInitialBlank(url)) return
         if (url != t.url) documentGeneration++
         t.url = url
@@ -72,8 +106,10 @@ internal class TabSession(private val b: Browser, val t: Tab) : TabCallbacks {
     }
 
     override fun onPageStart(url: String) {
+        if (b.current === t) TabTiming.mark("gecko.start")
         if (!active() || skipInitialBlank(url)) return
         documentGeneration++
+        t.invalidatePreview()
         if (url != t.httpsOnlyFailed) t.httpsOnlyFailed = null
         t.loading = true
         t.progress = 0
@@ -84,6 +120,7 @@ internal class TabSession(private val b: Browser, val t: Tab) : TabCallbacks {
     }
 
     override fun onPageStop(success: Boolean) {
+        if (b.current === t) TabTiming.mark(if (success) "gecko.stop" else "gecko.failed")
         if (!active() || initialBlank) return
         t.loading = false
         if (t === b.current) b.pageStops++
@@ -191,7 +228,9 @@ internal class TabSession(private val b: Browser, val t: Tab) : TabCallbacks {
         if (h.isEmpty() || Urls.host(pageUrl) != h) return
         val page = Uri.parse(t.url)
         b.icons.setTheme(t.category, h, themeColor)
-        b.icons.onPageIcon(t.category, h, iconUrl, "${page.scheme}://${page.host}")
+        if (!PageProxies.enabled(b.prefs, t.category)) {
+            b.icons.onPageIcon(t.category, h, iconUrl, "${page.scheme}://${page.host}")
+        }
     }
 
     override fun onPrompt(prompt: Prompt) {

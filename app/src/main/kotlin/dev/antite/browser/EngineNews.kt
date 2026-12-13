@@ -138,7 +138,6 @@ class EngineNews(private val b: Browser) {
         buttons = listOf(DialogButton(T.actionLater), DialogButton(T.actionRestart) { restart() })))
 
     fun restart() {
-        b.saveNow()
-        Engines.restart(ctx)
+        b.saveBeforeLeaving { Engines.restart(ctx) }
     }
 }

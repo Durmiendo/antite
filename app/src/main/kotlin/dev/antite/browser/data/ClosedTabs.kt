@@ -5,13 +5,30 @@ import org.json.JSONObject
 
 // Recently closed tabs, each category's in its own sealed document (CategoryFiles "closed"), the last 50 of each. A
 // category whose key is locked lists nothing and records nothing. Lists are read once and kept until close().
-class ClosedTabs(private val files: CategoryFiles, private val now: () -> Long = System::currentTimeMillis) {
+class ClosedTabs(
+    private val files: CategoryFiles,
+    private val deleted: (ContainerId?) -> Boolean = { false },
+    private val now: () -> Long = System::currentTimeMillis,
+) {
     companion object {
         private const val KIND = "closed"
         private const val KEEP = 50
+
+        internal fun decode(name: String, o: JSONObject): MutableList<Closed> {
+            val a = if (o.has("closed")) o.getJSONArray("closed") else JSONArray()
+            val category = CategoryId.parse(name.takeIf { it != HistoryStore.NONE })
+            return (0 until a.length()).map { i ->
+                val c = a.getJSONObject(i)
+                Closed(c.getLong("id"), c.getString("url"), c.optString("title").ifEmpty { null },
+                    if (c.has("state")) c.getString("state") else null, c.optLong("at"), category, ContainerId.parse(c.optString("container")))
+            }.toMutableList()
+        }
     }
 
-    class Closed(val id: Long, val url: String, val title: String?, val state: String?, val at: Long, val category: CategoryId?)
+    class Closed(
+        val id: Long, val url: String, val title: String?, val state: String?, val at: Long, val category: CategoryId?,
+        val container: ContainerId? = null,
+    )
 
     private class Document(val items: MutableList<Closed>, val legacyImported: Boolean)
 
@@ -19,20 +36,14 @@ class ClosedTabs(private val files: CategoryFiles, private val now: () -> Long =
     private val ids = StoredEntryIds(now)
 
     private fun document(name: String): Document? = documents[name] ?: files.read(name, KIND)?.let { o ->
-        val a = if (o.has("closed")) o.getJSONArray("closed") else JSONArray()
-        val category = CategoryId.parse(name.takeIf { it != HistoryStore.NONE })
-        val items = (0 until a.length()).map { i ->
-            val c = a.getJSONObject(i)
-            Closed(c.getLong("id"), c.getString("url"), c.optString("title").ifEmpty { null },
-                if (c.has("state")) c.getString("state") else null, c.optLong("at"), category)
-        }.toMutableList()
+        val items = decode(name, o)
         val used = items.mapTo(HashSet()) { it.id }
         val seen = HashSet<Long>()
         items.replaceAll { row ->
             if (seen.add(row.id)) row else {
                 val id = ids.next(used)
                 used += id
-                Closed(id, row.url, row.title, row.state, row.at, row.category)
+                Closed(id, row.url, row.title, row.state, row.at, row.category, row.container)
             }
         }
         Document(items, o.optBoolean("legacyImported")).also { documents[name] = it }
@@ -40,12 +51,13 @@ class ClosedTabs(private val files: CategoryFiles, private val now: () -> Long =
 
     private fun list(name: String) = document(name)?.items
 
-    private fun write(name: String, doc: Document = documents.getValue(name)): Boolean {
+    private fun write(name: String, doc: Document): Boolean {
         val a = JSONArray()
         doc.items.forEach { c ->
             a.put(JSONObject().put("id", c.id).put("url", c.url).put("at", c.at).apply {
                 c.title?.let { put("title", it) }
                 c.state?.let { put("state", it) }
+                c.container?.let { put("container", it.value) }
             })
         }
         return files.write(name, KIND, JSONObject().put("closed", a).apply {
@@ -54,18 +66,26 @@ class ClosedTabs(private val files: CategoryFiles, private val now: () -> Long =
     }
 
     @Synchronized
-    fun add(category: CategoryId?, url: String, title: String?, state: String?) {
+    fun add(category: CategoryId?, url: String, title: String?, state: String?, container: ContainerId? = null) {
+        if (deleted(container)) return
         val name = HistoryStore.nameOf(category)
-        val l = list(name) ?: return
-        l.add(0, Closed(ids.next(l.map { it.id }), url, title, state, now(), category))
+        val current = document(name) ?: return
+        val l = current.items.toMutableList()
+        l.add(0, Closed(ids.next(l.map { it.id }), url, title, state, now(), category, container))
         while (l.size > KEEP) l.removeAt(l.size - 1)
-        write(name)
+        publish(name, Document(l, current.legacyImported))
+    }
+
+    private fun publish(name: String, next: Document) {
+        if (!write(name, next)) throw java.io.IOException("closed tabs category locked")
+        documents[name] = next
     }
 
     // Entries of these categories, newest first.
     @Synchronized
     fun list(categories: Collection<CategoryId?>, filter: String?): List<Entry> =
         categories.map(HistoryStore::nameOf).distinct().flatMap { list(it).orEmpty() }
+            .filterNot { deleted(it.container) }
             .filter { c -> filter.isNullOrEmpty() || c.url.contains(filter, true) || c.title?.contains(filter, true) == true }
             .sortedByDescending { it.at }.take(KEEP)
             .map { Entry(it.id, it.url, it.title, it.at, null, it.category) }
@@ -76,8 +96,7 @@ class ClosedTabs(private val files: CategoryFiles, private val now: () -> Long =
         for ((name, doc) in documents) {
             val l = doc.items
             val c = l.firstOrNull { it.id == id } ?: continue
-            l.remove(c)
-            write(name)
+            publish(name, Document(l.toMutableList().apply { remove(c) }, doc.legacyImported))
             return c
         }
         return null
@@ -85,7 +104,7 @@ class ClosedTabs(private val files: CategoryFiles, private val now: () -> Long =
 
     @Synchronized
     fun find(id: Long, category: CategoryId?): Closed? =
-        list(HistoryStore.nameOf(category))?.firstOrNull { it.id == id }
+        list(HistoryStore.nameOf(category))?.firstOrNull { it.id == id && !deleted(it.container) }
 
     @Synchronized
     fun take(id: Long, category: CategoryId?): Closed? {
@@ -93,24 +112,25 @@ class ClosedTabs(private val files: CategoryFiles, private val now: () -> Long =
         val current = document(name) ?: return null
         val item = current.items.firstOrNull { it.id == id } ?: return null
         val next = Document(current.items.toMutableList().apply { remove(item) }, current.legacyImported)
-        if (!write(name, next)) throw java.io.IOException("closed tabs category locked")
-        documents[name] = next
+        publish(name, next)
         return item
     }
 
     @Synchronized
     fun clear(categories: Collection<CategoryId?>) {
         for (name in categories.map(HistoryStore::nameOf).distinct()) {
-            val l = list(name) ?: continue
-            l.clear()
-            write(name)
+            val current = document(name) ?: continue
+            publish(name, Document(mutableListOf(), current.legacyImported))
         }
     }
 
     @Synchronized
     fun clearAll() {
-        documents.clear()
-        files.dropKind(KIND)
+        try {
+            files.dropKind(KIND)
+        } finally {
+            documents.clear()
+        }
     }
 
     // Tabs closed before this store, from the database: into the tabs outside any category.

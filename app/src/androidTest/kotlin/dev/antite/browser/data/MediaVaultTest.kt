@@ -1,7 +1,15 @@
 package dev.antite.browser.data
 
+import android.graphics.pdf.PdfDocument
+import android.system.ErrnoException
+import android.text.Spanned
+import android.text.style.URLSpan
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import dev.antite.browser.platform.DocumentPdf
+import dev.antite.browser.platform.ReadDescriptor
+import dev.antite.browser.platform.markdown
+import dev.antite.browser.platform.staticHtml
 import dev.antite.keys.Cipher256
 import dev.antite.keys.Ciphers
 import dev.antite.keys.KeyRing
@@ -91,6 +99,43 @@ class MediaVaultTest {
         v.receive(item)
         waitFor("file indexed") { v.items.size == before + 1 }
         return v.items.single { it.id == item.id }
+    }
+
+    @Test
+    fun documentsAreReadFromEncryptedFiles() {
+        val v = vault()
+        val md = addFile(v, "test.md", "# Title\n**bold**".toByteArray())
+        assertEquals("Title\nbold", markdown(v.readText(md)!!).toString().trim())
+        val html = staticHtml("""<a href="https://example.com/">offline</a>""") as Spanned
+        assertTrue(html.getSpans(0, html.length, URLSpan::class.java).isEmpty())
+        val bytes = java.io.ByteArrayOutputStream()
+        val pdf = PdfDocument()
+        try {
+            repeat(2) { pdf.finishPage(pdf.startPage(PdfDocument.PageInfo.Builder(300, 400, it + 1).create())) }
+            pdf.writeTo(bytes)
+        } finally {
+            pdf.close()
+        }
+        val item = addFile(v, "test.pdf", bytes.toByteArray())
+        DocumentPdf(context, v.reader(item)).use {
+            assertEquals(2, it.count)
+            assertEquals(600, it.page(1, 600).width)
+        }
+    }
+
+    @Test
+    fun descriptorSpansChunksAndRejectsReadsAfterLock() {
+        val v = vault()
+        val bytes = Random(31).nextBytes(VaultFile.CHUNK + 512)
+        val item = addFile(v, "test.txt", bytes)
+        var allowed = true
+        ReadDescriptor(v.reader(item)) { allowed }.use { descriptor ->
+            val copy = ByteArray(bytes.size)
+            assertEquals(bytes.size, descriptor.onRead(0, copy.size, copy))
+            assertArrayEquals(bytes, copy)
+            allowed = false
+            assertThrows(ErrnoException::class.java) { descriptor.onRead(0, 1, copy) }
+        }
     }
 
     @Test

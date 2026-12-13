@@ -15,6 +15,7 @@ transfer-another-running = Wait for the other backup or restore operation to fin
 transfer-missing-keys = The backup is missing keys for its data.
 transfer-duplicate-entry = The backup contains duplicate file entries.
 transfer-unreadable-store = Could not verify “{ $store }” in the backup.
+transfer-category-cancelled = Category verification cancelled. Your data was not replaced.
 transfer-missing-category-device-key = Locked category “{ $category }” needs a key from the original device. Open it on that device, switch it to password protection, and create a new backup.
 transfer-tab-store = Tabs and pinned tiles
 transfer-recovery-failed = The browser is waiting for data recovery to finish. Reason: { $reason }

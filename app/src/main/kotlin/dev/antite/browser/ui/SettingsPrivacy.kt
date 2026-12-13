@@ -67,6 +67,7 @@ internal fun serviceSummary(s: BackgroundService, on: Boolean) = buildString {
 internal fun networkPage(b: Browser) = SettingsPage(T.privacyNetwork) { nav ->
     note(T.networkNote)
     section("Antite")
+    proxyRow(b, null)
     nav(nav, T.settingsUpdates, T.networkUpdates(interval = updatesSummary(b).replaceFirstChar { it.uppercase() }) + "\n" +
         T.networkDestination(hosts = Sources.updateSource(b.activity).let { Uri.parse(it.url).host ?: it.url })) {
         UpdatesPage(b, it)

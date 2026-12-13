@@ -123,7 +123,9 @@ internal fun SitePage(b: Browser, nav: Nav, h: String) {
         }
         section(T.sitesProtection)
         item {
-            SwitchRow(T.privacyTracking, if (trackingOff) T.sitesTrackingOff else T.sitesTrackingOn, !trackingOff) { on ->
+            if (b.prefs.tracking == dev.antite.engine.TrackingProtection.OFF) {
+                SettingRow(T.privacyTracking, T.trackingOff)
+            } else SwitchRow(T.privacyTracking, if (trackingOff) T.sitesTrackingOff else T.sitesTrackingOn, !trackingOff) { on ->
                 // Gecko keeps the exception per origin; a site may be open over http as well.
                 for (origin in listOf("https://$h", "http://$h")) {
                     b.engine.permissions.set(origin, SitePermission.TRACKING_EXCEPTION,

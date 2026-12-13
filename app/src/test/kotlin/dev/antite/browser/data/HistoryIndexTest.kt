@@ -13,6 +13,17 @@ class HistoryIndexTest {
     private fun index() = HistoryIndex { clock }
 
     @Test
+    fun visitedExpiresWithTheList() {
+        val h = index()
+        val url = "https://example.com/"
+        h.apply(Event.Visit(url, null, clock - HistoryIndex.KEEP_MS))
+        assertTrue(h.visited(listOf(url)).single())
+        clock++
+        assertFalse(h.visited(listOf(url)).single())
+        assertTrue(h.list(null, 10).isEmpty())
+    }
+
+    @Test
     fun visitsCountAndKeepTheLatestTitle() {
         val h = index()
         h.apply(Event.Visit("https://a.example/", "A", clock - 10))

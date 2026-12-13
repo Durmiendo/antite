@@ -119,6 +119,37 @@ class VaultCrashTest {
     )
 
     @Test
+    fun unreadableIndexIsReportedAndNeverReplaced() {
+        val disk = CrashDisk()
+        val device = withFiles("a")(disk)
+        val index = File(dir, "index.box")
+        val item = opened(disk, device).items.single()
+        val damaged = disk.readAll(index).also { it[it.lastIndex] = (it.last().toInt() xor 1).toByte() }
+        disk.replace(index, damaged)
+        val vault = core(disk, device, warn = { _, _ -> }).apply { open() }
+        assertTrue(vault.unreadable)
+        org.junit.Assert.assertThrows(java.io.IOException::class.java) { vault.save() }
+        assertTrue(disk.exists(vault.file(item)))
+        assertArrayEquals(damaged, disk.readAll(index))
+    }
+
+    @Test
+    fun replacingAPreviewKeepsTheOriginalAndUsesFreshSealing() {
+        val disk = CrashDisk()
+        val device = withFiles("a")(disk)
+        val vault = opened(disk, device)
+        val item = vault.items.single()
+        val preview = File(dir, "${item.id}.preview")
+        val jpeg = content.getValue("b")
+        vault.saveThumb(item, jpeg)
+        val first = disk.readAll(preview)
+        vault.saveThumb(item, jpeg)
+        assertFalse(first.contentEquals(disk.readAll(preview)))
+        assertArrayEquals(jpeg, vault.thumb(item))
+        assertHolds(listed(disk, device, "preview replaced"), listOf("a"), "preview replaced")
+    }
+
+    @Test
     fun aDownloadStraightIn() = Crashes.everywhere(
         setup = withFiles("a"),
         action = { d, device ->

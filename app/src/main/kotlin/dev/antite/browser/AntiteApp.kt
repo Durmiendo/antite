@@ -4,6 +4,7 @@ import android.app.Application
 import android.util.Log
 import dev.antite.browser.engine.Engines
 import dev.antite.browser.l10n.L10n
+import dev.antite.browser.platform.AndroidLanguage
 import dev.antite.browser.lang.catching
 import dev.antite.browser.transfer.DataTransfer
 
@@ -24,7 +25,7 @@ class AntiteApp : Application() {
             recoverTransfer()
         }
         if (process == packageName || process == "$packageName:transfer") TabTiming.stage("app.locales") {
-            L10n.init(this, useSavedLanguage = recoveryFailure == null)
+            L10n.init(AndroidLanguage(this, useSavedLanguage = recoveryFailure == null))
         }
     }
 

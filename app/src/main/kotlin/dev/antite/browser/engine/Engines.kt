@@ -4,6 +4,9 @@ import android.content.Context
 import android.content.Intent
 import android.os.Process
 import dev.antite.browser.MainActivity
+import dev.antite.browser.data.Prefs
+import dev.antite.browser.data.SiteDefaults
+import dev.antite.engine.ConfiguredEngineFactory
 import dev.antite.engine.Engine
 import dev.antite.engine.EngineFactory
 import org.json.JSONObject
@@ -22,7 +25,10 @@ object Engines {
         } catch (e: ClassNotFoundException) {
             return null
         }
-        return (cls.getDeclaredConstructor().newInstance() as EngineFactory).create(context)
+        val provider = cls.getDeclaredConstructor().newInstance() as EngineFactory
+        if (provider !is ConfiguredEngineFactory) return provider.create(context)
+        val prefs = Prefs(context)
+        return provider.create(context) { services -> prefs.engineSettings(SiteDefaults(prefs), services) }
     }
 
     // The engine class loader is chosen when a process starts, so a new engine needs a fresh process.

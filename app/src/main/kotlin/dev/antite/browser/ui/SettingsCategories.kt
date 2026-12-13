@@ -173,6 +173,7 @@ internal fun CategoryPage(b: Browser, nav: Nav, c: TabCategory) {
             Box(Modifier.fillMaxWidth().padding(vertical = 16.dp), contentAlignment = Alignment.Center) { CategoryBadge(b, c, 72) }
         }
         item(key = "name") { SettingRow(T.categoryName, c.name, onClick = { renameCategory(b, c) }) }
+        proxyRow(b, c)
         section(T.categoryColor)
         item(key = "colors") {
             FlowRow(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),

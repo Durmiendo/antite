@@ -96,3 +96,7 @@ sealed interface WebNotificationEvent {
 
     data class Close(val id: String) : WebNotificationEvent
 }
+
+interface ConfiguredEngineFactory : EngineFactory {
+    fun create(context: Context, settings: (List<BackgroundService>) -> EngineSettings): Engine
+}

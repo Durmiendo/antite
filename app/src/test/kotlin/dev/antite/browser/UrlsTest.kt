@@ -5,6 +5,15 @@ import org.junit.Test
 
 class UrlsTest {
     @Test
+    fun suggestionsSkipAddresses() {
+        for (text in listOf("https://example.com/doc?ref=private", "example.com/path", "data:text/plain,abc",
+            "user@example.com", "localhost:8080", "http://example.com/a b", "[::1]", "intranet/doc")) {
+            assertEquals(text, false, Urls.canSuggest(text))
+        }
+        assertEquals(true, Urls.canSuggest("search words"))
+    }
+
+    @Test
     fun hostEndsBeforePathAndAfterPort() {
         val d = Urls.display("https://a.b.c.example.com:8080/x/y?q=1")
         assertEquals("https://", d.scheme)

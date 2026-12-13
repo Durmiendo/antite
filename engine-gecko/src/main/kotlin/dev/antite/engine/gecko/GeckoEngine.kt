@@ -13,7 +13,6 @@ import dev.antite.engine.DataKind
 import dev.antite.engine.DnsOverHttpsMode
 import dev.antite.engine.DownloadRequest
 import dev.antite.engine.Engine
-import dev.antite.engine.EngineFactory
 import dev.antite.engine.EngineInfo
 import dev.antite.engine.EngineSettings
 import dev.antite.engine.EngineTab
@@ -24,7 +23,6 @@ import dev.antite.engine.FingerprintProtection
 import dev.antite.engine.Language
 import dev.antite.engine.LanguageModel
 import dev.antite.engine.NotificationHandler
-import dev.antite.engine.PermissionDefault
 import dev.antite.engine.PermissionEntry
 import dev.antite.engine.PermissionStore
 import dev.antite.engine.PermissionValue
@@ -35,10 +33,8 @@ import dev.antite.engine.TabOptions
 import dev.antite.engine.TrackingProtection
 import dev.antite.engine.Translation
 import dev.antite.engine.WebNotificationEvent
-import dev.antite.engine.WebRtcPolicy
 import org.json.JSONObject
 import org.mozilla.geckoview.ContentBlocking
-import org.mozilla.geckoview.GeckoPreferenceController
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
@@ -53,39 +49,31 @@ import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebExtensionController
 import org.mozilla.geckoview.WebNotification
 import org.mozilla.geckoview.WebNotificationDelegate
-import java.io.File
 
-class GeckoEngine private constructor(internal val context: Context) : Engine {
+class GeckoEngine private constructor(
+    internal val context: Context,
+    settings: (List<BackgroundService>) -> EngineSettings,
+) : Engine, dev.antite.engine.PageNetwork {
     companion object {
         private const val ICONS_EXTENSION_ID = "icons@antite.dev"
         private const val ICONS_EXTENSION_URL = "resource://android/assets/extensions/icons/"
-        private const val CONFIG = "gecko-config.yaml"
-        // use-surfacecontrol: Gecko draws into a child SurfaceControl of its own size, so a resized view crops the
-        // old frame instead of Android stretching it until the next one (off by default in Firefox, read at startup).
-        private const val BASE_CONFIG =
-            "prefs:\n  media.hardwaremediakeys.enabled: true\n  widget.android.use-surfacecontrol: true\n  dom.ipc.processPriorityManager.backgroundGracePeriodMS: 300000\n  dom.ipc.processPriorityManager.backgroundPerceivableGracePeriodMS: 300000\n"
-        private const val CONNECTIVITY = "connectivity"
-        private const val REMOTE_SETTINGS = "remote-settings"
-        private const val ADDON_UPDATES = "addon-updates"
-        private const val OCSP = "ocsp"
-        private val SAFE_BROWSING_HOSTS = listOf("safebrowsing.googleapis.com")
-        private val REMOTE_SETTINGS_HOSTS =
-            listOf("firefox.settings.services.mozilla.com", "firefox-settings-attachments.cdn.mozilla.net")
-
         @Volatile
         private var instance: GeckoEngine? = null
 
-        val FACTORY = EngineFactory { context ->
-            instance ?: synchronized(this) { instance ?: GeckoEngine(context.applicationContext).also { instance = it } }
-        }
+        internal fun create(context: Context, settings: (List<BackgroundService>) -> EngineSettings): GeckoEngine =
+            instance ?: synchronized(this) {
+                instance ?: GeckoEngine(context.applicationContext, settings).also { instance = it }
+            }
     }
 
+    internal val proxyFilter = org.mozilla.geckoview.ProxyFilter()
     internal val runtime: GeckoRuntime
     internal val main = Handler(Looper.getMainLooper())
     internal var iconsExtension: WebExtension? = null
+    internal var trackingEnabled = true
+        private set
     private val liveTabs = mutableSetOf<GeckoTab>()
-    private val startupPrefs = linkedMapOf<String, Any>()
-    private val disk = java.util.concurrent.Executors.newSingleThreadExecutor()
+    override val backgroundServices = GeckoPreferences.services
 
     override val info = EngineInfo("gecko", org.mozilla.geckoview.BuildConfig.MOZILLA_VERSION)
 
@@ -102,69 +90,11 @@ class GeckoEngine private constructor(internal val context: Context) : Engine {
     init {
         runtime = GeckoRuntime.create(
             context,
-            GeckoRuntimeSettings.Builder().configFilePath(writeConfig(context)).build(),
+            GeckoRuntimeSettings.Builder().configFilePath(GeckoConfig.prepare(context, settings(backgroundServices))).build(),
         )
         installPageMessages(runtime.webExtensionController, ICONS_EXTENSION_URL, ICONS_EXTENSION_ID) { e ->
             iconsExtension = e
             liveTabs.forEach { it.attachIconMessages() }
-        }
-    }
-
-    override val backgroundServices = listOf(
-        BackgroundService(
-            BackgroundService.SAFE_BROWSING, "Безопасный просмотр Google",
-            "Списки опасных сайтов и загрузок, обновляются несколько раз в час",
-            SAFE_BROWSING_HOSTS, defaultEnabled = false,
-        ),
-        BackgroundService(
-            CONNECTIVITY, "Проверка подключения",
-            "При запуске и смене сети: запрос success.txt по IPv4 и IPv6 и DNS-запрос example.org",
-            listOf("firefox-portal-detection.com", "example.org"), defaultEnabled = true,
-            offEffect = "Браузер не заметит страницу входа в сеть Wi-Fi (кафе, транспорт) и хуже определит, есть ли IPv6",
-        ),
-        BackgroundService(
-            REMOTE_SETTINGS, "Списки Mozilla",
-            "Раз в сутки: отозванные сертификаты (CRLite), промежуточные сертификаты, списки трекеров, " +
-                "запрещённые расширения. По запросу: модели перевода",
-            REMOTE_SETTINGS_HOSTS, defaultEnabled = true,
-            offEffect = "Перестанут обновляться списки трекеров и отозванных сертификатов, не будет работать перевод страниц",
-        ),
-        BackgroundService(
-            ADDON_UPDATES, "Обновления расширений",
-            "Раз в сутки: версии установленных расширений, новая версия скачивается",
-            listOf("versioncheck.addons.mozilla.org", "addons.mozilla.org"), defaultEnabled = true,
-            offEffect = "uBlock Origin и другие расширения не будут обновляться. Списки фильтров uBlock обновляются отдельно",
-        ),
-        BackgroundService(
-            OCSP, "Проверка сертификатов (OCSP)",
-            "Для сайтов с EV-сертификатом: вопрос центру сертификации, не отозван ли сертификат. Центр видит, какой сайт открыт",
-            listOf("OCSP-сервер центра сертификации сайта"), defaultEnabled = true,
-            offEffect = "Отзыв EV-сертификатов проверяется только по спискам CRLite",
-        ),
-    )
-
-    private fun writeConfig(context: Context): String {
-        val f = File(context.filesDir, CONFIG)
-        if (!f.exists()) f.writeText(BASE_CONFIG)
-        return f.path
-    }
-
-    // Prefs also go to the config file: Gecko reads it at startup, before the first request.
-    private fun saveStartupPrefs() {
-        val text = buildString {
-            append(BASE_CONFIG)
-            for ((name, value) in startupPrefs) {
-                append("  ").append(name).append(": ")
-                if (value is String) append('"').append(value.replace("\\", "\\\\").replace("\"", "\\\"")).append('"')
-                else append(value)
-                append('\n')
-            }
-        }
-        val f = File(context.filesDir, CONFIG)
-        disk.execute {
-            val tmp = File(f.path + ".tmp")
-            tmp.writeText(text)
-            tmp.renameTo(f)
         }
     }
 
@@ -184,9 +114,19 @@ class GeckoEngine private constructor(internal val context: Context) : Engine {
     private val web by lazy { GeckoWebExecutor(runtime) }
     private val io = java.util.concurrent.Executors.newCachedThreadPool()
 
-    override fun fetch(url: String, maxBytes: Int, done: (ByteArray?) -> Unit) {
+    override fun fetch(url: String, maxBytes: Int, done: (ByteArray?) -> Unit) =
+        fetch(url, maxBytes, GeckoWebExecutor.FETCH_FLAGS_NONE, done)
+
+    override fun proxyStatus(configured: () -> Boolean) {
+        proxyFilter.configured = configured
+    }
+
+    override fun privateFetch(url: String, maxBytes: Int, done: (ByteArray?) -> Unit) =
+        fetch(url, maxBytes, GeckoWebExecutor.FETCH_FLAGS_PRIVATE or GeckoWebExecutor.FETCH_FLAGS_ANONYMOUS, done)
+
+    private fun fetch(url: String, maxBytes: Int, flags: Int, done: (ByteArray?) -> Unit) {
         val result = try {
-            web.fetch(WebRequest.Builder(url).build())
+            web.fetch(WebRequest.Builder(url).build(), flags)
         } catch (e: Exception) {
             done(null)
             return
@@ -254,7 +194,7 @@ class GeckoEngine private constructor(internal val context: Context) : Engine {
             if (settings.httpsOnly) GeckoRuntimeSettings.HTTPS_ONLY else GeckoRuntimeSettings.ALLOW_ALL,
         )
         s.setTranslationsOfferPopup(settings.offerTranslation)
-        if (settings.locales.isNotEmpty()) s.setLocales(settings.locales.toTypedArray())
+        s.setLocales(settings.locales.takeIf { it.isNotEmpty() }?.toTypedArray())
 
         val doh = settings.dohUrl
         if (settings.dohMode == DnsOverHttpsMode.OFF || doh == null) {
@@ -268,6 +208,8 @@ class GeckoEngine private constructor(internal val context: Context) : Engine {
         }
 
         val cb = s.contentBlocking
+        trackingEnabled = settings.tracking != TrackingProtection.OFF
+        liveTabs.forEach { it.session.settings.useTrackingProtection = trackingEnabled }
         when (settings.tracking) {
             TrackingProtection.STRICT -> {
                 cb.setEnhancedTrackingProtectionLevel(ContentBlocking.EtpLevel.STRICT)
@@ -298,72 +240,10 @@ class GeckoEngine private constructor(internal val context: Context) : Engine {
         val off = settings.disabledServices
         val safeBrowsing = BackgroundService.SAFE_BROWSING !in off
         cb.setSafeBrowsing(if (safeBrowsing) ContentBlocking.SafeBrowsing.DEFAULT else ContentBlocking.SafeBrowsing.NONE)
-        pref("browser.safebrowsing.malware.enabled", safeBrowsing)
-        pref("browser.safebrowsing.phishing.enabled", safeBrowsing)
-        pref("browser.safebrowsing.downloads.remote.enabled", safeBrowsing)
-        pref("network.connectivity-service.enabled", CONNECTIVITY !in off)
-        pref("extensions.update.enabled", ADDON_UPDATES !in off)
-        pref("security.OCSP.enabled", if (OCSP in off) 0 else 2)
-        // Remote settings ignore a custom server in release builds, so disabled hosts resolve to localhost.
-        val sinkholed = (if (safeBrowsing) emptyList() else SAFE_BROWSING_HOSTS) +
-            (if (REMOTE_SETTINGS in off) REMOTE_SETTINGS_HOSTS else emptyList())
-        pref("network.dns.localDomains", sinkholed.joinToString(","))
-
         s.setFingerprintingProtection(settings.fingerprinting != FingerprintProtection.PRIVATE_ONLY)
         s.setFingerprintingProtectionPrivateBrowsing(true)
-        pref("privacy.resistFingerprinting", settings.fingerprinting == FingerprintProtection.MAXIMUM)
-        pref("privacy.donottrackheader.enabled", settings.doNotTrack)
-
-        for (name in listOf(
-            "network.prefetch-next", "network.predictor.enabled", "browser.places.speculativeConnect.enabled",
-        )) pref(name, settings.preload)
-        pref("network.dns.disablePrefetch", !settings.preload)
-        pref("network.http.speculative-parallel-limit", if (settings.preload) 6 else 0)
-
-        val rtc = settings.webRtc
-        pref("media.peerconnection.enabled", rtc != WebRtcPolicy.DISABLED)
-        val hide = rtc != WebRtcPolicy.DEFAULT
-        pref("media.peerconnection.ice.default_address_only", hide)
-        pref("media.peerconnection.ice.no_host", hide)
-        pref("media.peerconnection.ice.proxy_only_if_behind_proxy", hide)
-        pref("media.peerconnection.ice.proxy_only", rtc == WebRtcPolicy.PROXY_ONLY)
-
-        pref("device.sensors.motion.enabled", settings.motionSensors)
-        pref("device.sensors.orientation.enabled", settings.motionSensors)
-        for ((perm, def) in settings.permissionDefaults) {
-            val value = when (def) {
-                PermissionDefault.ASK -> 0
-                PermissionDefault.ALLOW -> 1
-                PermissionDefault.BLOCK -> 2
-            }
-            for (type in geckoTypes(perm)) pref("permissions.default.$type", value)
-        }
-
         s.setLoginAutofillEnabled(settings.autofillPasswords)
-        pref("signon.rememberSignons", settings.savePasswords)
-        pref("signon.generation.enabled", settings.savePasswords)
-        pref("extensions.formautofill.available", "on")
-        pref("extensions.formautofill.addresses.supported", if (settings.autofillAddresses) "on" else "off")
-        pref("extensions.formautofill.addresses.capture.requiredFields", "street-address,address-level2")
-        pref("extensions.formautofill.addresses.enabled", settings.autofillAddresses)
-        pref("extensions.formautofill.addresses.capture.enabled", settings.autofillAddresses)
-        pref("extensions.formautofill.creditCards.enabled", settings.autofillCards)
-        saveStartupPrefs()
-    }
-
-    private fun pref(name: String, value: Boolean) {
-        startupPrefs[name] = value
-        GeckoPreferenceController.setGeckoPref(name, value, GeckoPreferenceController.PREF_BRANCH_USER)
-    }
-
-    private fun pref(name: String, value: Int) {
-        startupPrefs[name] = value
-        GeckoPreferenceController.setGeckoPref(name, value, GeckoPreferenceController.PREF_BRANCH_USER)
-    }
-
-    private fun pref(name: String, value: String) {
-        startupPrefs[name] = value
-        GeckoPreferenceController.setGeckoPref(name, value, GeckoPreferenceController.PREF_BRANCH_USER)
+        GeckoConfig.apply(settings)
     }
 
     override fun setAutofillStore(store: AutofillStore) {
@@ -592,33 +472,4 @@ class GeckoEngine private constructor(internal val context: Context) : Engine {
             RuntimeTranslation.setNeverTranslateSpecifiedSite(false, site).accept({ done() }, { done() })
         }
     }
-}
-
-internal fun sitePermission(type: Int): SitePermission? = when (type) {
-    PermissionDelegate.PERMISSION_GEOLOCATION -> SitePermission.LOCATION
-    PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION -> SitePermission.NOTIFICATIONS
-    PermissionDelegate.PERMISSION_PERSISTENT_STORAGE -> SitePermission.PERSISTENT_STORAGE
-    PermissionDelegate.PERMISSION_XR -> SitePermission.XR
-    PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE -> SitePermission.AUTOPLAY_AUDIBLE
-    PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE -> SitePermission.AUTOPLAY_INAUDIBLE
-    PermissionDelegate.PERMISSION_MEDIA_KEY_SYSTEM_ACCESS -> SitePermission.DRM
-    PermissionDelegate.PERMISSION_LOCAL_NETWORK_ACCESS -> SitePermission.LOCAL_NETWORK
-    PermissionDelegate.PERMISSION_LOCAL_DEVICE_ACCESS -> SitePermission.LOCAL_DEVICE
-    PermissionDelegate.PERMISSION_TRACKING -> SitePermission.TRACKING_EXCEPTION
-    PermissionDelegate.PERMISSION_STORAGE_ACCESS -> SitePermission.STORAGE_ACCESS
-    else -> null
-}
-
-internal fun geckoTypes(p: SitePermission): List<String> = when (p) {
-    SitePermission.LOCATION -> listOf("geolocation")
-    SitePermission.NOTIFICATIONS -> listOf("desktop-notification")
-    SitePermission.PERSISTENT_STORAGE -> listOf("persistent-storage")
-    SitePermission.XR -> listOf("xr")
-    SitePermission.AUTOPLAY_AUDIBLE -> listOf("autoplay-media-audible")
-    SitePermission.AUTOPLAY_INAUDIBLE -> listOf("autoplay-media-inaudible")
-    SitePermission.DRM -> listOf("media-key-system-access")
-    SitePermission.LOCAL_NETWORK -> listOf("local-network")
-    SitePermission.LOCAL_DEVICE -> listOf("loopback-network")
-    SitePermission.TRACKING_EXCEPTION -> listOf("trackingprotection")
-    SitePermission.STORAGE_ACCESS -> emptyList()
 }

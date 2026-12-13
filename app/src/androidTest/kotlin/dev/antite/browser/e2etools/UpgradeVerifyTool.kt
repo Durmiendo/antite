@@ -12,7 +12,9 @@ import dev.antite.browser.engine.EngineIndex
 import dev.antite.browser.engine.EngineInstaller
 import dev.antite.browser.engine.Engines
 import dev.antite.browser.engine.Fetcher
-import dev.antite.browser.loadNtp
+import dev.antite.browser.loadNtpFrequent
+import dev.antite.browser.loadNtpPins
+import dev.antite.browser.migrateOldPagesLater
 import dev.antite.browser.service.Downloads
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -60,7 +62,14 @@ class UpgradeVerifyTool {
                 assertEquals("https://migration.example/tab", protected.url)
             }
             runBlocking {
-                withContext(Dispatchers.Main) { browser.loadNtp(checkNotNull(browser.current)) }
+                withContext(Dispatchers.Main) {
+                    val tab = checkNotNull(browser.current)
+                    val category = tab.category
+                    browser.loadNtpPins(tab, category)?.let { pins ->
+                        browser.loadNtpFrequent(tab, category, pins)
+                        browser.migrateOldPagesLater()
+                    }
+                }
                 browser.store.awaitWrites()
                 database.io {
                     assertEquals(Db.VERSION, readableDatabase.version)

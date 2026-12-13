@@ -174,11 +174,13 @@ fun Browser.restoreClosed(id: Long, category: CategoryId?) {
         catching {
             val c = db.io { if (locks.categoryAccess(category, version)) closedTabs.find(id, category) else null } ?: return@launch
             if (!locks.categoryAccess(category, version)) return@launch
-            val t = tabs.firstOrNull { it.category == c.category && it.restoredFrom == id } ?: Tab.create(false).also {
+            if (c.container != null && containers.byId(c.container) == null) return@launch toast(T.libraryChangeFailed)
+            val t = tabs.firstOrNull { it.category == c.category && it.restoredFrom == id && it.container == c.container } ?: Tab.create(false).also {
                 it.url = c.url
                 it.title = c.title ?: ""
                 it.state = c.state
                 it.category = c.category
+                it.container = c.container
                 it.restoredFrom = id
                 tabs.add(it)
             }

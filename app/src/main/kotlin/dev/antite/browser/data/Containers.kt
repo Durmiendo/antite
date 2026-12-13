@@ -20,9 +20,13 @@ class TabContainer(val id: ContainerId, name: String, color: Int) {
 class Containers(private val prefs: Prefs) {
     companion object {
         const val PREF = "tabContainers"
+        private const val REMOVED = "removedTabContainers"
     }
 
     val list = mutableStateListOf<TabContainer>()
+    @Volatile private var removed = prefs.stringSet(REMOVED)
+
+    fun deleted(id: ContainerId?) = id != null && id.value in removed
 
     init {
         catching {
@@ -40,7 +44,10 @@ class Containers(private val prefs: Prefs) {
     fun save() {
         val arr = JSONArray()
         list.forEach { arr.put(JSONObject().put("id", it.id.value).put("name", it.name).put("color", it.color)) }
-        prefs.edit { putString(PREF, arr.toString()) }
+        prefs.edit {
+            putString(PREF, arr.toString())
+            putStringSet(REMOVED, removed)
+        }
     }
 
     fun add(name: String): TabContainer {
@@ -51,6 +58,7 @@ class Containers(private val prefs: Prefs) {
     }
 
     fun delete(c: TabContainer) {
+        removed = removed + c.id.value
         list.remove(c)
         save()
     }

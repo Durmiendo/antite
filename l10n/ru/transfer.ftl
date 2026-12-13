@@ -15,6 +15,7 @@ transfer-another-running = Дождитесь завершения другой 
 transfer-missing-keys = В резервной копии не хватает ключей для её данных.
 transfer-duplicate-entry = В резервной копии есть повторяющиеся записи файлов.
 transfer-unreadable-store = Не удалось проверить данные «{ $store }» в резервной копии.
+transfer-category-cancelled = Проверка категории отменена. Данные не заменены.
 transfer-missing-category-device-key = Для закрытой категории «{ $category }» нужен ключ исходного устройства. Откройте её на исходном устройстве, смените защиту на пароль и создайте новую копию.
 transfer-tab-store = Вкладки и закреплённые плитки
 transfer-recovery-failed = Браузер ждёт завершения восстановления данных. Причина: { $reason }

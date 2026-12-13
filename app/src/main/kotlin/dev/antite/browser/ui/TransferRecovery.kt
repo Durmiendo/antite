@@ -17,6 +17,7 @@ import androidx.lifecycle.lifecycleScope
 import dev.antite.browser.AntiteApp
 import dev.antite.browser.MainActivity
 import dev.antite.browser.l10n.L10n
+import dev.antite.browser.platform.AndroidLanguage
 import dev.antite.browser.l10n.T
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -36,7 +37,7 @@ internal fun MainActivity.showTransferRecovery(app: AntiteApp, failure: Throwabl
                     withContext(Dispatchers.IO) { app.recoverTransfer() }
                     val remaining = app.recoveryFailure
                     if (remaining == null) {
-                        L10n.init(app)
+                        L10n.init(AndroidLanguage(app))
                         recreate()
                     } else {
                         reason = remaining

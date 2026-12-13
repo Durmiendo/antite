@@ -94,10 +94,8 @@ fun BrowserMenu(b: Browser) {
     val open = { b.menuOpen }
     if (more) {
         MenuPopup(open, close, scroll, emptyList(), listOf(
-            MenuEntry.Item(R.drawable.ic_picture_as_pdf, T.menuSavePdf, web) { b.downloads.savePdf(t) },
             MenuEntry.Item(R.drawable.ic_link, T.menuCopyLink) { b.activity.copy(t.url) },
             MenuEntry.Item(R.drawable.ic_refresh, T.menuReloadNoCache) { b.ensureSession(t).reload(bypassCache = true) },
-            MenuEntry.Item(R.drawable.ic_restore_page, T.menuRecentTabs) { b.showLibrary(LibraryKind.CLOSED) },
         ))
         return
     }
