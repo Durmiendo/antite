@@ -149,6 +149,8 @@ class TransferActivity : ComponentActivity() {
             }
         } catch (e: WrongPasswordException) {
             T.transferBadPassword
+        } catch (_: DataTransfer.Busy) {
+            T.transferAnotherRunning
         } catch (e: DataTransfer.Unfinished) {
             Log.w("Antite", "transfer unfinished", e)
             T.transferImportUnfinished(reason = e.message)

@@ -22,6 +22,7 @@ class Tab(val id: TabId, val incognito: Boolean) {
     var url by mutableStateOf("")
     var title by mutableStateOf("")
     var state: String? = null
+    var restoredFrom: Long? = null
     var thumb by mutableStateOf<Bitmap?>(null)
     var thumbRequested = false
     var parentId: TabId? = null

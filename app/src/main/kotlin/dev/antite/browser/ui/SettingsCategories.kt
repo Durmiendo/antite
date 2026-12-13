@@ -35,6 +35,8 @@ import dev.antite.browser.data.TabsPage
 import dev.antite.browser.l10n.T
 import dev.antite.browser.lockChoices
 import dev.antite.browser.closeCategory
+import dev.antite.browser.deleteCategory
+import dev.antite.browser.categoryStorageError
 import dev.antite.browser.unlockCategory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -50,7 +52,8 @@ internal fun categoriesPage(b: Browser) = SettingsPage(T.categoriesMine) { nav -
             }
         }
     }
-    action(T.categoriesAdd, null, "row:addCategory") {
+    if (b.categories.loadError != null) note(b.categoryStorageError())
+    else action(T.categoriesAdd, null, "row:addCategory") {
         b.show(UiDialog.Form(T.categoriesAdd, null, listOf(FormField(T.categoryName, "", FormField.Kind.NAME)), onConfirm = { v ->
             val name = v[0].trim()
             if (name.isEmpty()) return@Form false
@@ -162,6 +165,10 @@ internal fun CategoryPage(b: Browser, nav: Nav, c: TabCategory) {
         }
     }
     Screen(b, nav, c.name) {
+        if (b.categories.loadError != null) {
+            note(b.categoryStorageError())
+            return@Screen
+        }
         item(key = "badge") {
             Box(Modifier.fillMaxWidth().padding(vertical = 16.dp), contentAlignment = Alignment.Center) { CategoryBadge(b, c, 72) }
         }
@@ -255,8 +262,7 @@ internal fun deleteCategory(b: Browser, c: TabCategory, deleted: () -> Unit = {}
     fun ask() = b.show(UiDialog.Message(T.categoryDelete, T.categoryDeleteConfirm(name = c.name), buttons = listOf(
         DialogButton(T.actionCancel) {},
         DialogButton(T.actionDelete) {
-            b.deleteCategory(c)
-            deleted()
+            b.activity.lifecycleScope.launch { if (b.deleteCategory(c)) deleted() }
         },
     )))
     // Deleting moves the tabs to "All", so a locked category asks first.

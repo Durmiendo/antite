@@ -63,7 +63,7 @@ class CategoryDownloadTest {
             assertEquals(1, vault.reader(stored).stream().use { it.read() })
         } finally {
             vault.discard(stored)
-            vault.folders.firstOrNull { it.name == prefix && it.parent == null }?.let(vault::deleteFolder)
+            vault.folders.firstOrNull { it.name == prefix && it.parent == null }?.let { vault.delete(setOf(it.id)) {} }
         }
     }
 

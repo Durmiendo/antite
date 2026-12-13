@@ -35,6 +35,11 @@ import java.io.OutputStream
 // What reads a file of the storage, for the interface: it needs no part of the key ring for that.
 typealias VaultReader = dev.antite.keys.VaultFile.Reader
 
+sealed interface VaultEntry {
+    val id: VaultEntryId
+    val name: String
+}
+
 class MediaVault(
     private val context: Context,
     dir: File = File(context.filesDir, "vault"),
@@ -57,12 +62,12 @@ class MediaVault(
     }
 
     data class Item(
-        val id: VaultFileId, val name: String, val mime: String, val size: Long, val time: Long, val source: String,
+        override val id: VaultFileId, override val name: String, val mime: String, val size: Long, val time: Long, val source: String,
         val folder: VaultFolderId? = null,
-    )
+    ) : VaultEntry
 
     // Folders nest: parent is the folder it sits in, null for the top.
-    data class Folder(val id: VaultFolderId, val name: String, val parent: VaultFolderId? = null)
+    data class Folder(override val id: VaultFolderId, override val name: String, val parent: VaultFolderId? = null) : VaultEntry
 
     private val core = VaultCore(disk, dir, ring, legacyUnwrap, cipher, zeros, { m, e -> Log.w("Antite", m, e) })
 
@@ -82,6 +87,10 @@ class MediaVault(
     // Files still waiting for their encryption or for the new cipher; they cannot be opened meanwhile.
     var pending by mutableStateOf(emptySet<VaultFileId>())
         private set
+    var indexUnreadable by mutableStateOf(false)
+        private set
+    var failedDownloads by mutableIntStateOf(0)
+        private set
     val revision = mutableIntStateOf(0)
 
     init {
@@ -92,10 +101,9 @@ class MediaVault(
     @Synchronized
     fun open() {
         if (opened) return
-        val joined = core.open()
+        core.open()
         opened = true
         show()
-        if (joined) io.launch { catching { core.save() }.onFailure { Log.w("Antite", "vault index not saved", it) } }
         pending = items.filter { core.needsWork(it) }.map { it.id }.toSet()
         io.launch { moveOver() }
         refresh()
@@ -116,6 +124,8 @@ class MediaVault(
     private fun show() {
         items = core.items
         folders = core.folders
+        indexUnreadable = core.unreadable
+        failedDownloads = core.failedDownloads
     }
 
     private fun refresh() {
@@ -140,15 +150,15 @@ class MediaVault(
     suspend fun reserveDownload(name: String, mime: String, source: String, folder: DownloadSubfolder?): Item =
         kotlinx.coroutines.withContext(dispatcher) {
             if (!opened) throw KeyRing.LockedException()
-            val foldersBefore = core.folders
+            var next = core.folders
             var parent: VaultFolderId? = null
             for (part in folder?.parts.orEmpty()) {
-                val next = core.folders.firstOrNull { it.parent == parent && it.name == part }
-                    ?: Folder(core.newFolderId(), part, parent).also { core.folders = core.folders + it }
-                parent = next.id
+                val found = next.firstOrNull { it.parent == parent && it.name == part }
+                    ?: Folder(core.newFolderId(), part, parent).also { next = next + it }
+                parent = found.id
             }
-            if (core.folders !== foldersBefore) {
-                try { core.save() } catch (e: java.io.IOException) { core.folders = foldersBefore; throw e }
+            if (next !== core.folders) {
+                core.saveContents(VaultIndex.Contents(core.items, next))
                 show()
                 refresh()
             }
@@ -161,9 +171,12 @@ class MediaVault(
         io.launch { catching { core.discard(item) }.onFailure { Log.w("Antite", "vault download not discarded", it) } }
     }
 
-    fun receive(item: Item, size: Long) {
+    fun finishDownload(item: Item) = core.finishDownload(item)
+
+    fun receive(item: Item, done: (Result<Boolean>) -> Unit = {}) {
         io.launch {
-            catching { core.receive(item, size) }.onFailure { Log.w("Antite", "vault index not saved", it) }
+            val result = catching { core.receive(item) }.onFailure { Log.w("Antite", "vault download not added to the index", it) }
+            main.post { done(result) }
             show()
             refresh()
         }
@@ -178,20 +191,27 @@ class MediaVault(
 
     // Puts every file under the given cipher, one at a time, then replaces the data key so the old file keys die.
     // Whether a file of the open vault is still sealed with another cipher than target.
-    fun waitsForCipher(target: Cipher256): Boolean = items.any { core.cipherOf(it).let { c -> c != null && c != target } }
+    fun waitsForCipher(target: Cipher256): Boolean = items.any { core.cipherOf(it).let { c -> c != target } }
 
-    fun recrypt(target: Cipher256, done: () -> Unit = {}) {
+    fun recrypt(target: Cipher256, done: (Throwable?) -> Unit = {}) {
         io.launch {
+            var failure: Throwable? = null
             val todo = items.filter { core.cipherOf(it).let { c -> c != null && c != target } }
             pending = pending + todo.map { it.id }
             for (item in todo) {
-                catching { core.recrypt(item, target) }.onFailure { Log.w("Antite", "vault file ${item.id} not re-encrypted", it) }
+                catching { core.recrypt(item, target) }.onFailure {
+                    failure = failure ?: it
+                    Log.w("Antite", "vault file ${item.id} not re-encrypted", it)
+                }
                 show()
                 pending = pending - item.id
                 refresh()
             }
-            catching { core.saveRotated() }.onFailure { Log.w("Antite", "vault key not replaced", it) }
-            main.post(done)
+            if (opened && failure == null) catching { core.saveRotated() }.onFailure {
+                failure = it
+                Log.w("Antite", "vault key not replaced", it)
+            }
+            main.post { done(failure) }
             refresh()
         }
     }
@@ -274,7 +294,8 @@ class MediaVault(
                 reader(item).stream().use { input ->
                     cr.openOutputStream(target)!!.use { output -> input.copyTo(output) }
                 }
-                cr.update(target, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+                val published = cr.update(target, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+                if (published != 1) throw java.io.IOException("download destination disappeared before publication")
             } catch (e: Exception) {
                 catching { cr.delete(target, null, null) }
                 throw e
@@ -300,40 +321,45 @@ class MediaVault(
     }
 
     fun move(items: List<Item>, folder: VaultFolderId?) {
-        val ids = items.map { it.id }.toSet()
-        change { core.items = core.items.map { if (it.id in ids) it.copy(folder = folder) else it } }
+        move(items.map { it.id }.toSet(), folder) {}
     }
 
-    fun rename(item: Item, name: String) =
-        change { core.items = core.items.map { if (it.id == item.id) it.copy(name = sanitize(name)) else it } }
-
-    fun addFolder(name: String, parent: VaultFolderId? = null, done: (Folder) -> Unit = {}) {
-        val f = Folder(core.newFolderId(), sanitize(name), parent?.takeIf { id -> folders.any { it.id == id } })
-        change({ done(f) }) { core.folders = core.folders + f }
+    fun move(selected: Set<VaultEntryId>, folder: VaultFolderId?, done: (Result<Unit>) -> Unit) = updateEntries(done) {
+        val next = VaultIndex.moving(core.contents, selected, folder)
+        core.saveContents(next)
     }
 
-    fun renameFolder(f: Folder, name: String) =
-        change { core.folders = core.folders.map { if (it.id == f.id) it.copy(name = sanitize(name)) else it } }
-
-    fun deleteFolder(f: Folder) = change {
-        val (fs, its) = VaultIndex.deleteFolder(core.folders, core.items, f)
-        core.folders = fs
-        core.items = its
+    fun delete(selected: Set<VaultEntryId>, done: (Result<Unit>) -> Unit) = updateEntries(done) {
+        val contents = core.contents
+        val next = VaultIndex.removing(contents, selected)
+        core.removeAll(contents.items.filter { it.id in selected }, next)
     }
 
-    fun moveFolder(f: Folder, parent: VaultFolderId?) {
-        if (!VaultIndex.canMove(folders, f, parent)) return
-        change { core.folders = core.folders.map { if (it.id == f.id) it.copy(parent = parent) else it } }
+    fun rename(entry: VaultEntry, name: String, done: (Result<Unit>) -> Unit) = updateEntries(done) {
+        val contents = core.contents
+        val label = sanitize(name)
+        val next = when (entry) {
+            is Item -> contents.copy(items = contents.items.map { if (it.id == entry.id) it.copy(name = label) else it })
+            is Folder -> contents.copy(folders = contents.folders.map { if (it.id == entry.id) it.copy(name = label) else it })
+        }
+        core.saveContents(next)
+    }
+
+    fun addFolder(name: String, parent: VaultFolderId? = null, done: (Result<Folder>) -> Unit = {}) = updateEntries(done) {
+        val contents = core.contents
+        VaultIndex.moveFailure(contents.folders, emptySet(), parent)?.let { throw VaultIndex.MoveException(it) }
+        val folder = Folder(core.newFolderId(), sanitize(name), parent)
+        core.saveContents(contents.copy(folders = contents.folders + folder))
+        folder
     }
 
     fun path(id: VaultFolderId?): List<Folder> = VaultIndex.path(folders, id)
 
-    private fun change(done: () -> Unit = {}, block: () -> Unit) {
+    private fun <T> updateEntries(done: (Result<T>) -> Unit, block: () -> T) {
         io.launch {
-            block()
-            catching { core.save() }.onFailure { Log.w("Antite", "vault index not saved", it) }
+            val result = catching(block).onFailure { Log.w("Antite", "vault changes not finished", it) }
             show()
-            main.post(done)
+            main.post { done(result) }
             refresh()
         }
     }

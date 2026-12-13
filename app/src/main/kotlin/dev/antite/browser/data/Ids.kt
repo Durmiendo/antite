@@ -36,12 +36,14 @@ value class TabId(val value: Long) {
     override fun toString() = value.toString()
 }
 
+sealed interface VaultEntryId
+
 @JvmInline
-value class VaultFileId(val value: Long) {
+value class VaultFileId(val value: Long) : VaultEntryId {
     override fun toString() = value.toString()
 }
 
 @JvmInline
-value class VaultFolderId(val value: Long) {
+value class VaultFolderId(val value: Long) : VaultEntryId {
     override fun toString() = value.toString()
 }

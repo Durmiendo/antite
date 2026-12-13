@@ -32,9 +32,12 @@ class VaultCrashTest {
         "c" to ByteArray(5_000) { (it % 7).toByte() },
     )
 
-    private fun core(d: CrashDisk, device: CrashDevice, cipher: Cipher256 = Cipher256.XCHACHA) = VaultCore(
+    private fun core(
+        d: CrashDisk, device: CrashDevice, cipher: Cipher256 = Cipher256.XCHACHA,
+        warn: (String, Throwable?) -> Unit = { m, e -> throw if (e is CrashDisk.Death) e else AssertionError(m, e) },
+    ) = VaultCore(
         d, dir, KeyRing(d, File(files, "keys"), device, kdf).apply { if (!exists) create() },
-        { error("no version 1 here") }, { cipher }, { false }, { m, e -> throw if (e is CrashDisk.Death) e else AssertionError(m, e) },
+        { error("no version 1 here") }, { cipher }, { false }, warn,
         // Late enough that whatever a stop left behind counts as abandoned and is tidied away.
         now = { d.clock + 3_600_000 },
     )
@@ -116,13 +119,44 @@ class VaultCrashTest {
     )
 
     @Test
+    fun unreadableIndexIsReportedAndNeverReplaced() {
+        val disk = CrashDisk()
+        val device = withFiles("a")(disk)
+        val index = File(dir, "index.box")
+        val item = opened(disk, device).items.single()
+        val damaged = disk.readAll(index).also { it[it.lastIndex] = (it.last().toInt() xor 1).toByte() }
+        disk.replace(index, damaged)
+        val vault = core(disk, device, warn = { _, _ -> }).apply { open() }
+        assertTrue(vault.unreadable)
+        org.junit.Assert.assertThrows(java.io.IOException::class.java) { vault.save() }
+        assertTrue(disk.exists(vault.file(item)))
+        assertArrayEquals(damaged, disk.readAll(index))
+    }
+
+    @Test
+    fun replacingAPreviewKeepsTheOriginalAndUsesFreshSealing() {
+        val disk = CrashDisk()
+        val device = withFiles("a")(disk)
+        val vault = opened(disk, device)
+        val item = vault.items.single()
+        val preview = File(dir, "${item.id}.preview")
+        val jpeg = content.getValue("b")
+        vault.saveThumb(item, jpeg)
+        val first = disk.readAll(preview)
+        vault.saveThumb(item, jpeg)
+        assertFalse(first.contentEquals(disk.readAll(preview)))
+        assertArrayEquals(jpeg, vault.thumb(item))
+        assertHolds(listed(disk, device, "preview replaced"), listOf("a"), "preview replaced")
+    }
+
+    @Test
     fun aDownloadStraightIn() = Crashes.everywhere(
         setup = withFiles("a"),
         action = { d, device ->
             val c = opened(d, device)
             val i = c.reserve(item(c, "b"))
             c.output(i).use { it.write(content.getValue("b")) }
-            c.receive(i, content.getValue("b").size.toLong())
+            c.receive(i)
         },
         check = { d, device, finished, where ->
             val got = listed(d, device, where)
@@ -131,6 +165,44 @@ class VaultCrashTest {
             assertNoStrays(d, device, where)
         },
     )
+
+    @Test
+    fun finishedDownloadSurvivesProcessRestartWhileVaultIsClosed() {
+        val disk = CrashDisk()
+        val device = withFiles("a")(disk)
+        val vault = opened(disk, device)
+        val download = vault.reserve(item(vault, "b"))
+        vault.output(download).use { it.write(content.getValue("b")) }
+        vault.close()
+        vault.finishDownload(download)
+        disk.settle()
+        assertHolds(listed(disk, device, "restart while closed"), listOf("a", "b"), "restart while closed")
+        assertNoStrays(disk, device, "download recovered")
+    }
+
+    @Test
+    fun aDamagedCompletedDownloadDoesNotBlockOthersAndCanBeRetried() {
+        val disk = CrashDisk()
+        val device = withFiles("a")(disk)
+        val first = opened(disk, device)
+        val broken = first.reserve(item(first, "b"))
+        val healthy = first.reserve(item(first, "a"))
+        for ((download, body) in listOf(broken to "b", healthy to "a")) {
+            first.output(download).use { it.write(content.getValue(body)) }
+            first.finishDownload(download)
+        }
+        val original = disk.readAll(first.file(broken))
+        disk.write(first.file(broken), original.copyOf().apply { this[lastIndex] = (last().toInt() xor 1).toByte() })
+        val warnings = ArrayList<String>()
+        val recovered = core(disk, device, warn = { message, _ -> warnings += message }).apply { open() }
+        assertEquals(listOf("vault download ${broken.id} could not be recovered"), warnings)
+        assertTrue(recovered.items.any { it.id == healthy.id })
+        assertFalse(recovered.items.any { it.id == broken.id })
+        assertTrue(disk.exists(first.file(broken)))
+        disk.write(first.file(broken), original)
+        assertTrue(recovered.receive(broken))
+        assertTrue(recovered.items.any { it.id == broken.id })
+    }
 
     @Test
     fun deletingAFile() = Crashes.everywhere(

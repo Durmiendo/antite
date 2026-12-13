@@ -91,7 +91,7 @@ class HistoryIndex(private val now: () -> Long = System::currentTimeMillis) {
             val host = u.host ?: continue
             val h = host.removePrefix("www.")
             if (h in skipHosts) continue
-            if (h !in score) roots[h] = "${u.scheme}://$host/"
+            if (h !in score) roots[h] = URI(u.scheme, null, host, u.port, "/", null, null).toString()
             score[h] = (score[h] ?: 0) + p.visits
             if (h !in titles) p.title?.let { titles[h] = it }
         }

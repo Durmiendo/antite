@@ -15,7 +15,7 @@ data class Site(val host: String, val url: String, val title: String?)
 
 class Db private constructor(context: Context) : SQLiteOpenHelper(context, "antite.db", null, VERSION) {
     companion object {
-        const val VERSION = 5
+        const val VERSION = 6
 
         @Volatile
         private var instance: Db? = null
@@ -53,6 +53,13 @@ class Db private constructor(context: Context) : SQLiteOpenHelper(context, "anti
         }
         if (oldV < 4) db.execSQL("ALTER TABLE pins ADD COLUMN category TEXT")
         if (oldV < 5) db.execSQL("ALTER TABLE downloads ADD COLUMN category TEXT")
+        if (oldV < 6) {
+            db.execSQL("ALTER TABLE downloads RENAME TO downloads_old")
+            db.execSQL("CREATE TABLE downloads (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, uri TEXT, mime TEXT, created INTEGER NOT NULL, status TEXT NOT NULL, source TEXT, size INTEGER, category TEXT, failure TEXT)")
+            val columns = "id, name, uri, mime, created, status, source, size, category"
+            db.execSQL("INSERT INTO downloads ($columns) SELECT $columns FROM downloads_old")
+            db.execSQL("DROP TABLE downloads_old")
+        }
     }
 
     private fun Cursor.entries(): List<Entry> = use {
@@ -124,7 +131,7 @@ class Db private constructor(context: Context) : SQLiteOpenHelper(context, "anti
     fun bookmarks(filter: String?): List<Entry> =
         query("SELECT id, url, title, created, NULL FROM bookmarks", "created", filter, 5000)
 
-    fun addDownload(name: String, mime: String, source: String, category: CategoryId? = null): Long = writableDatabase.insert("downloads", null, ContentValues().apply {
+    fun addDownload(name: String, mime: String, source: String, category: CategoryId? = null): Long = writableDatabase.insertOrThrow("downloads", null, ContentValues().apply {
         put("name", name)
         put("mime", mime)
         put("source", source)
@@ -133,11 +140,12 @@ class Db private constructor(context: Context) : SQLiteOpenHelper(context, "anti
         put("category", category?.value)
     })
 
-    fun finishDownload(id: Long, uri: String?, status: String, size: Long) {
+    fun finishDownload(id: Long, uri: String?, status: String, size: Long, failure: String? = null) {
         writableDatabase.update("downloads", ContentValues().apply {
             put("uri", uri)
             put("status", status)
             put("size", size)
+            put("failure", failure)
         }, "id=?", arrayOf(id.toString()))
     }
 
@@ -148,7 +156,7 @@ class Db private constructor(context: Context) : SQLiteOpenHelper(context, "anti
     }
 
     fun downloads(filter: String?): List<Entry> = query(
-        "SELECT id, uri, name, created, status || '|' || IFNULL(mime,'') || '|' || IFNULL(source,'') || '|' || IFNULL(size,-1), category FROM downloads", "created", filter, 1000,
+        "SELECT id, uri, name, created, status || '|' || IFNULL(mime,'') || '|' || IFNULL(source,'') || '|' || IFNULL(size,-1) || '|' || IFNULL(failure,''), category FROM downloads", "created", filter, 1000,
     )
 
     fun clearDownloads(categories: Set<CategoryId>) {

@@ -21,7 +21,8 @@
         android:appComponentFactory="dev.antite.browser.engine.ShellFactory"
         tools:replace="android:appComponentFactory"
         android:label="Antite"
-        android:icon="@drawable/antite_icon"
+        android:icon="@mipmap/antite_launcher"
+        android:roundIcon="@mipmap/antite_launcher"
         android:allowBackup="false"
         android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@android:style/Theme.Material.NoActionBar">

@@ -35,6 +35,11 @@ class DbMigrationTest {
                     database.execSQL("UPDATE pins SET category = 'migration'")
                 }
 
+                if (oldVersion >= 5) {
+                    database.execSQL("ALTER TABLE downloads ADD COLUMN category TEXT")
+                    database.execSQL("UPDATE downloads SET category = 'migration'")
+                }
+
                 Db.get(context).onUpgrade(database, oldVersion, Db.VERSION)
 
                 database.rawQuery("SELECT url, visits FROM history WHERE id = 23", null).use {
@@ -47,7 +52,14 @@ class DbMigrationTest {
                     assertEquals("legacy.txt", it.getString(0))
                     assertEquals(if (oldVersion >= 3) "migration.example" else null, it.getString(1))
                     assertEquals(if (oldVersion >= 3) "17" else null, it.getString(2))
-                    assertNull(it.getString(3))
+                    assertEquals(if (oldVersion >= 5) "migration" else null, it.getString(3))
+                }
+                database.execSQL("DELETE FROM downloads WHERE id = 42")
+                database.execSQL("INSERT INTO downloads(name, created, status) VALUES ('new.txt', 100, 'loading')")
+                database.rawQuery("SELECT id, failure FROM downloads", null).use {
+                    check(it.moveToFirst())
+                    assertEquals(43L, it.getLong(0))
+                    assertNull(it.getString(1))
                 }
                 database.rawQuery("SELECT url, category FROM pins", null).use {
                     assertEquals(oldVersion >= 2, it.moveToFirst())

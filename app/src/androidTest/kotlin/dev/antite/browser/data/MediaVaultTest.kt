@@ -88,7 +88,7 @@ class MediaVaultTest {
         val item = v.reserve(name, "application/octet-stream", "")
         v.output(item).use { it.write(data) }
         val before = v.items.size
-        v.receive(item, data.size.toLong())
+        v.receive(item)
         waitFor("file indexed") { v.items.size == before + 1 }
         return v.items.single { it.id == item.id }
     }
@@ -164,7 +164,7 @@ class MediaVaultTest {
     fun foldersAndTheirFilesSurviveARestart() {
         val vault = vault()
         var folder: MediaVault.Folder? = null
-        vault.addFolder("Docs") { folder = it }
+        vault.addFolder("Docs") { folder = it.getOrThrow() }
         waitFor("folder added") { folder != null }
         val item = addFile(vault, "a.bin", byteArrayOf(1, 2, 3))
         vault.move(listOf(item), folder!!.id)
@@ -174,10 +174,30 @@ class MediaVaultTest {
         assertEquals(listOf("Docs"), again.folders.map { it.name })
         assertEquals(folder!!.id, again.items.single().folder)
 
-        again.deleteFolder(again.folders.single())
+        again.delete(setOf(again.folders.single().id)) { it.getOrThrow() }
         waitFor("folder deleted") { again.folders.isEmpty() }
         assertEquals("the file stays, without a folder", null, again.items.single().folder)
         assertArrayEquals(byteArrayOf(1, 2, 3), content(again, again.items.single()))
+    }
+
+    @Test
+    fun queuedMovesCannotCreateAFolderCycleAndKeepTheMixedGroupTogether() {
+        val vault = vault()
+        vault.addFolder("A")
+        vault.addFolder("B")
+        waitFor("two folders") { vault.folders.size == 2 }
+        val (a, b) = vault.folders
+        val item = addFile(vault, "mixed.bin", byteArrayOf(7, 8))
+        val first = java.util.concurrent.atomic.AtomicReference<Result<Unit>>()
+        val second = java.util.concurrent.atomic.AtomicReference<Result<Unit>>()
+        vault.move(setOf(a.id, item.id), b.id, first::set)
+        vault.move(setOf(b.id), a.id, second::set)
+        waitFor("moves finished") { first.get() != null && second.get() != null }
+        first.get().getOrThrow()
+        assertEquals(VaultIndex.MoveFailure.CYCLE, (second.get().exceptionOrNull() as VaultIndex.MoveException).reason)
+        val reopened = vault()
+        assertEquals(listOf(b.id, a.id), reopened.path(a.id).map { it.id })
+        assertEquals(b.id, reopened.items.single().folder)
     }
 
     @Test
@@ -186,7 +206,7 @@ class MediaVaultTest {
         val before = File(dir, "index.box").readBytes()
         val vault = vault()
         var done = false
-        vault.addFolder("x") { done = true }
+        vault.addFolder("x") { done = it.isFailure }
         waitFor("change attempted") { done }
         assertArrayEquals(before, File(dir, "index.box").readBytes())
     }
@@ -238,7 +258,7 @@ class MediaVaultTest {
         assertTrue(vault.items.isEmpty())
         assertThrows(KeyRing.LockedException::class.java) { vault.reserve("x", "y", "") }
         out.use { it.write(byteArrayOf(7, 8)) }
-        vault.receive(item, 2)
+        vault.receive(item)
         Thread.sleep(300)
         assertTrue("nothing written while locked", vault.items.isEmpty())
 

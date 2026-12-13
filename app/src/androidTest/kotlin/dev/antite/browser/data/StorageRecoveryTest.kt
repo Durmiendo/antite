@@ -10,6 +10,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -18,6 +19,24 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class StorageRecoveryTest {
+    @Test
+    fun damagedCategoryEntryDoesNotOverwriteTheOriginalList() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "category-test-${UUID.randomUUID()}"
+        val stored = context.getSharedPreferences(name, 0)
+        val contents = """[{"id":"a","name":"A"},null,{"id":"b","name":"B"}]"""
+        try {
+            assertTrue(stored.edit().putString(Categories.PREF, contents).commit())
+            val categories = Categories(context, Prefs(stored) { false })
+            assertEquals(2, categories.loadError)
+            assertEquals(listOf("A", "B"), categories.list.map { it.name })
+            categories.save()
+            assertEquals(contents, stored.getString(Categories.PREF, null))
+        } finally {
+            context.deleteSharedPreferences(name)
+        }
+    }
+
     @Test
     fun erasingHistoryRevokesItsKeystoreKeyAndPreservesMigratedTabs() = CoreKey.random().use { key ->
         val context = InstrumentationRegistry.getInstrumentation().targetContext

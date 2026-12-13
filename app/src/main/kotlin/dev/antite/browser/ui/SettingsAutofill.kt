@@ -14,6 +14,7 @@ import dev.antite.browser.FormField
 import dev.antite.browser.UiDialog
 import dev.antite.browser.lang.catching
 import dev.antite.browser.unlockSecrets
+import dev.antite.browser.data.Csv
 import dev.antite.browser.data.SavedLogin
 import dev.antite.browser.l10n.T
 import dev.antite.engine.Address
@@ -62,11 +63,24 @@ internal fun PasswordsPage(b: Browser, nav: Nav) {
 internal fun importCsv(b: Browser, done: () -> Unit) = b.activity.openDocument(listOf("text/*", "text/csv", "text/comma-separated-values")) { uri ->
     if (uri == null) return@openDocument
     b.activity.lifecycleScope.launch {
-        val n = b.vault.io {
-            catching { b.activity.contentResolver.openInputStream(uri)!!.use { importCsv(it) } }.getOrDefault(-1)
+        val result = b.vault.io {
+            catching {
+                val input = b.activity.contentResolver.openInputStream(uri) ?: throw java.io.IOException("CSV unavailable")
+                input.use { importCsv(it) }
+            }
         }
-        b.toast(if (n < 0) T.passwordsReadFailed else T.passwordsImported(count = n))
-        done()
+        result.onSuccess {
+            b.toast(if (it.skipped == 0) T.passwordsImported(count = it.count)
+                else T.passwordsImportedSome(count = it.count, skipped = it.skipped))
+            done()
+        }.onFailure { error ->
+            b.toast(when (error) {
+                is Csv.Malformed -> T.passwordsCsvMalformed(line = error.line, column = error.column)
+                is Csv.MissingHeader -> T.passwordsCsvHeader
+                is java.nio.charset.CharacterCodingException -> T.passwordsCsvEncoding
+                else -> T.passwordsImportFailed
+            })
+        }
     }
 }
 

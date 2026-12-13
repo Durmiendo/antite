@@ -56,7 +56,8 @@ import dev.antite.engine.TabOptions
 import dev.antite.keys.CategoryKeys
 import dev.antite.keys.KeyRing
 import java.io.File
-import java.io.IOException
+import dev.antite.browser.lang.catching
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.launch
 
 enum class Overlay { NONE, SWITCHER, SETTINGS, LIBRARY, VAULT }
@@ -82,7 +83,7 @@ class Browser(val activity: MainActivity, val engine: Engine) {
     val db = Db.get(activity)
     val vault = Vault.get(activity)
     val perms = SitePerms(activity, prefs, engine)
-    internal val store = TabStore(Secure.disk(activity), activity.filesDir, { categoryKeys.key(it) }, { Secure.cipher(activity) }, Secure.LastTab)
+    internal val store = createTabStore()
     internal val tabFiles = CategoryFiles(Secure.disk(activity), activity.filesDir, { categoryKeys.key(it) }, { Secure.cipher(activity) })
     val icons = IconCache(activity, engine, tabFiles) { prefs.bool("siteIcons", true) }
     val closedTabs = ClosedTabs(tabFiles)
@@ -155,9 +156,9 @@ class Browser(val activity: MainActivity, val engine: Engine) {
     var suggestQuery by mutableStateOf("")
     var suggestFill by mutableStateOf<String?>(null)
     var ntpRevision by mutableStateOf(0)
-    internal var ntpContent by mutableStateOf<NtpContent?>(null)
+    internal val deletingCategories = HashSet<CategoryId>()
+    internal var storageScreens by mutableIntStateOf(0)
     var extensionPopup by mutableStateOf<EngineTab?>(null)
-
     // The scroll of the current tab's page: pull to refresh may start only when the page is at the top.
     var pageScrollY by mutableIntStateOf(0)
     // The tab whose reload pull to refresh started; the spinner is shown over it until the page finishes loading.
@@ -210,11 +211,7 @@ class Browser(val activity: MainActivity, val engine: Engine) {
 
     // ---------------------------------------------------------------- tabs
 
-    // History works only while the key ring can give its key: with a password mode, after it is unlocked. Until then
-    // nothing is recorded or shown, instead of failing.
-    fun <R> historyOr(fallback: R, block: HistoryStore.() -> R): R = try {
-        history.block()
-    } catch (e: IOException) {
+    fun <R> historyOr(fallback: R, block: HistoryStore.() -> R): R = catching { history.block() }.getOrElse { e ->
         Log.w("Antite", "history unavailable", e)
         fallback
     }
@@ -336,7 +333,7 @@ class Browser(val activity: MainActivity, val engine: Engine) {
             val title = t.title
             val state = t.state
             val category = t.category
-            activity.lifecycleScope.launch { db.io { closedTabs.add(category, url, title, state) } }
+            activity.lifecycleScope.launch { catching { db.io { closedTabs.add(category, url, title, state) } }.onFailure { Log.w("Antite", "closed tab not saved", it); toast(T.libraryChangeFailed) } }
         }
         if (t === current) {
             current = null
@@ -361,9 +358,9 @@ class Browser(val activity: MainActivity, val engine: Engine) {
         main.postDelayed(saveTask, 1500)
     }
 
-    fun saveNow() {
+    fun saveNow(required: Set<String> = emptySet()): Deferred<Boolean> {
         main.removeCallbacks(saveTask)
-        store.save(tabs, current, lastToKeep(), categoryToRemember())
+        return store.save(tabs, current, lastToKeep(), categoryToRemember(), required)
     }
 
     fun captureThumb(t: Tab?) {
@@ -477,28 +474,12 @@ class Browser(val activity: MainActivity, val engine: Engine) {
 
     // Its tabs are closed and its site data is wiped: nothing of the container is left.
     fun deleteContainer(c: TabContainer) {
+        if (categories.loadError != null) return toast(categoryStorageError())
         tabs.filter { it.container == c.id }.forEach(::closeTab)
         categories.list.filter { it.container == c.id }.forEach { it.container = null }
         categories.save()
         containers.delete(c)
         engine.storage.clearContainer(c.id.value) {}
-    }
-
-    fun deleteCategory(c: TabCategory) {
-        tabs.filter { it.category == c.id }.forEach { it.category = null }
-        categories.delete(c)
-        ntp.release(c.id.value)
-        closedTabs.forget(c.id.value)
-        store.forget(c.id.value)
-        if (switcherPage == TabsPage.Of(c.id)) switcherPage = TabsPage.Unsorted
-        scheduleSave()
-        activity.lifecycleScope.launch {
-            db.io {
-                eraseHistory(listOf(c.id))
-                categoryKeys.forget(c.id.value)
-            }
-            ntpRevision++
-        }
     }
 
     // ---------------------------------------------------------------- navigation

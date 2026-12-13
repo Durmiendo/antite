@@ -5,8 +5,8 @@ import android.graphics.BitmapFactory
 import android.util.Log
 import dev.antite.browser.lang.catching
 import dev.antite.browser.lang.decodedOrNull
-import dev.antite.keys.Cipher256
 import dev.antite.keys.SealedFile
+import dev.antite.keys.Cipher256
 import dev.antite.keys.CoreKey
 import dev.antite.keys.Disk
 import dev.antite.keys.deleteDurably
@@ -15,8 +15,10 @@ import dev.antite.keys.readAll
 import dev.antite.keys.renameDurably
 import dev.antite.keys.replace
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -49,6 +51,7 @@ class TabStore(
     data class Loaded(val tabs: List<Placed>, val selected: TabId?)
 
     private val dir = File(filesDir, "tabs")
+    private val writes = TabWrites(disk, dir, ::keyOrNull, cipher, warn)
     private val lastFile = File(dir, "last.tab")
     private val lastCategoryFile = File(dir, "last-category")
     // Before this store: every tab in the open, in one file, and the pictures as plain JPEG.
@@ -82,6 +85,7 @@ class TabStore(
 
     // Emptied by a lock: nothing read stays counted, every category is read again before it is written.
     var emptied = false
+    internal var onSaveFailure: () -> Unit = {}
 
     fun unload() {
         loaded.clear()
@@ -89,7 +93,9 @@ class TabStore(
     }
 
     // The tabs of those names whose key can be had now and that were not read yet.
-    fun load(names: Collection<String>): Loaded {
+    fun load(names: Collection<String>): Loaded = writes.read { loadAvailable(names) } ?: Loaded(emptyList(), null)
+
+    private fun loadAvailable(names: Collection<String>): Loaded {
         emptied = false
         val out = ArrayList<Placed>()
         var selected: TabId? = null
@@ -100,21 +106,23 @@ class TabStore(
             val sealed = if (disk.exists(f)) {
                 catching {
                     val o = JSONObject(String(SealedFile(disk, f, aad(name)).read(key)))
-                    Loaded(parse(o.getJSONArray("tabs")), o.optLong("selected").takeIf { it != 0L }?.let(::TabId))
+                    Loaded(TabSnapshot.tabs(o), o.optLong("selected").takeIf { it != 0L }?.let(::TabId))
                 }.onFailure { e ->
                     disk.renameDurably(f, File(f.path + ".bad"))
                     warn("tabs of $name unreadable, kept as ${f.name}.bad", e)
                 }.getOrNull()
             } else null
-            if (sealed != null) {
-                out += sealed.tabs
+            val placed = if (sealed != null) {
                 selected = selected ?: sealed.selected
                 resumeOld(name, sealed.tabs)
+                sealed.tabs
             } else {
                 val moved = takeOld(name, key)
-                out += moved
                 if (oldSelected != null && moved.any { it.tab.id == oldSelected }) selected = selected ?: oldSelected
+                moved
             }
+            out += placed
+            writes.remember(name, placed.mapTo(HashSet()) { it.tab.id })
             loaded += name
         }
         return Loaded(out.sortedBy { it.pos }, selected)
@@ -177,7 +185,7 @@ class TabStore(
         return catching {
             val root = JSONObject(String(disk.readAll(oldFile)))
             oldSelected = root.optLong("selected").takeIf { it != 0L }?.let(::TabId)
-            parse(root.getJSONArray("tabs"))
+            TabSnapshot.tabs(root)
         }.onFailure { e ->
             disk.renameDurably(oldFile, badOldFile)
             warn("tabs.json unreadable, kept as tabs.json.bad, starting fresh", e)
@@ -199,21 +207,6 @@ class TabStore(
         all.filter { HistoryStore.nameOf(it.tab.category) in names }.forEach { disk.deleteDurably(File(oldThumbs, "${it.tab.id}.jpg")) }
     }
 
-    private fun parse(arr: JSONArray) = (0 until arr.length()).map { i ->
-        val o = arr.getJSONObject(i)
-        Placed(o.optInt("pos", i), tabOf(o))
-    }
-
-    private fun tabOf(o: JSONObject) = Tab(TabId(o.getLong("id")), false).apply {
-        url = o.optString("url")
-        title = o.optString("title")
-        state = if (o.has("state")) o.getString("state") else null
-        desktop = o.optBoolean("desktop")
-        category = CategoryId.parse(o.optString("category"))
-        container = ContainerId.parse(o.optString("container"))
-        lastUsed = o.optLong("lastUsed")
-    }
-
     private fun json(t: Tab, pos: Int) = JSONObject().apply {
         put("id", t.id.value)
         put("pos", pos)
@@ -224,6 +217,7 @@ class TabStore(
         t.category?.let { put("category", it.value) }
         t.container?.let { put("container", it.value) }
         put("lastUsed", t.lastUsed)
+        t.restoredFrom?.let { put("restoredFrom", it) }
     }
 
     private fun writeNow(name: String, key: CoreKey, tabs: List<Tab>, pos: List<Int>, selected: TabId?) {
@@ -242,34 +236,28 @@ class TabStore(
         class This(val tab: Tab) : Keep
     }
 
-    fun save(tabs: List<Tab>, selected: Tab?, last: Keep = Keep.None, lockedCategory: CategoryId? = null) {
+    fun save(tabs: List<Tab>, selected: Tab?, last: Keep = Keep.None, lockedCategory: CategoryId? = null,
+             required: Set<String> = emptySet()): Deferred<Boolean> {
         val byName = LinkedHashMap<String, MutableList<Pair<Int, Tab>>>()
         tabs.forEachIndexed { i, t -> if (!t.incognito) byName.getOrPut(HistoryStore.nameOf(t.category)) { ArrayList() } += i to t }
-        for (name in byName.keys) if (name !in loaded && !disk.exists(file(name)) && !hasOld(name) && keyOrNull(name) != null) loaded += name
+        for (name in byName.keys + required) if (name !in loaded && !disk.exists(file(name)) && !hasOld(name) && keyOrNull(name) != null) loaded += name
         val jobs = loaded.map { name ->
             val mine = byName[name].orEmpty()
-            Triple(name, mine, mine.map { (pos, t) -> json(t, pos) })
+            TabWrites.Snapshot(name, mine.mapTo(HashSet()) { it.second.id }, mine.map { (pos, t) -> json(t, pos) })
         }
+        val destinations = byName.flatMap { (name, members) -> members.map { it.second.id to name } }.toMap()
         val sel = selected?.takeIf { !it.incognito }?.id
         val lastJson = when (last) {
             is Keep.This -> if (last.tab.incognito) null else json(last.tab, tabs.indexOf(last.tab))
             else -> null
         }
-        scope.launch {
-            for ((name, mine, objs) in jobs) {
-                val key = keyOrNull(name) ?: continue
-                try {
-                    val arr = JSONArray().also { a -> objs.forEach(a::put) }
-                    val o = JSONObject().put("tabs", arr).put("selected", sel?.takeIf { s -> mine.any { it.second.id == s } }?.value ?: 0L)
-                    disk.mkdirs(dir)
-                    SealedFile(disk, file(name), aad(name)).write(key, cipher(), o.toString().toByteArray())
-                    dropStrayThumbs(name, mine.map { it.second.id.toString() }.toSet())
-                } catch (e: IOException) {
-                    warn("tabs of $name not written", e)
-                }
+        return scope.async {
+            val saved = writes.save(jobs, destinations, sel, required) { snapshot ->
+                dropStrayThumbs(snapshot.name, snapshot.ids.mapTo(HashSet()) { it.toString() })
             }
-            if (last != Keep.Same) writeLast(lastJson)
-            writeDeviceFile(lastCategoryFile, lockedCategory?.value?.encodeToByteArray())
+            val lastSaved = last == Keep.Same || writeLast(lastJson)
+            val categorySaved = writeDeviceFile(lastCategoryFile, lockedCategory?.value?.encodeToByteArray())
+            (saved && lastSaved && categorySaved).also { if (!it && required.isEmpty()) onSaveFailure() }
         }
     }
 
@@ -279,22 +267,19 @@ class TabStore(
         for (f in disk.list(d)) if (f.name.removeSuffix(".thumb") !in ids) disk.deleteDurably(f)
     }
 
-    private fun writeLast(o: JSONObject?) {
-        writeDeviceFile(lastFile, o?.toString()?.encodeToByteArray())
-    }
+    private fun writeLast(o: JSONObject?) = writeDeviceFile(lastFile, o?.toString()?.encodeToByteArray())
 
-    private fun writeDeviceFile(file: File, bytes: ByteArray?) {
+    private fun writeDeviceFile(file: File, bytes: ByteArray?): Boolean {
         val d = device
-        catching {
+        return catching {
             if (bytes == null || d == null) {
                 if (disk.exists(file)) disk.deleteDurably(file)
             } else {
                 disk.mkdirs(dir)
                 disk.replace(file, d.seal(bytes))
             }
-        }.onFailure { warn("${file.name} not written", it) }
+        }.onFailure { warn("${file.name} not written", it) }.isSuccess
     }
-
     fun loadLastCategory(): CategoryId? {
         val d = device ?: return null
         if (!disk.exists(lastCategoryFile)) return null
@@ -306,7 +291,7 @@ class TabStore(
     fun loadLast(): Tab? {
         val d = device ?: return null
         if (!disk.exists(lastFile)) return null
-        return catching { tabOf(JSONObject(String(d.open(disk.readAll(lastFile))))) }.getOrElse { e ->
+        return catching { TabSnapshot.tabOf(JSONObject(String(d.open(disk.readAll(lastFile))))) }.getOrElse { e ->
             warn("last tab unreadable", e)
             disk.deleteDurably(lastFile)
             null
@@ -364,30 +349,35 @@ class TabStore(
     fun forget(name: String) {
         loaded -= name
         scope.launch {
-            if (disk.exists(dir)) disk.list(dir).filter { it.name.startsWith("$name.") }.forEach { disk.deleteDurably(it) }
-            disk.deleteTree(thumbDir(name))
-        }
-    }
-
-    // Every file of a category read, sealed with another cipher than the current one, sealed again.
-    fun recrypt() {
-        val names = loaded.toList()
-        val target = cipher()
-        runBlocking(io) {
-            for (name in names) {
-                val key = keyOrNull(name) ?: continue
-                val f = file(name)
-                if (disk.exists(f)) {
-                    SealedFile(disk, f, aad(name)).recrypt(key, target)
-                }
-                val d = thumbDir(name)
-                if (!disk.exists(d)) continue
-                for (t in disk.list(d)) {
-                    val id = t.name.removeSuffix(".thumb").toLongOrNull()?.let(::TabId) ?: continue
-                    SealedFile(disk, t, thumbAad(name, id)).recrypt(key, target)
-                }
+            writes.read {
+                if (disk.exists(dir)) disk.list(dir).filter { it.name.startsWith("$name.") }.forEach { disk.deleteDurably(it) }
+                disk.deleteTree(thumbDir(name))
+                writes.forget(name)
             }
         }
+    }
+    fun recrypt(names: Collection<String>): Boolean = runBlocking(io) {
+        val target = cipher()
+        writes.read {
+            var complete = true
+            for (name in names) {
+                val f = file(name)
+                val d = thumbDir(name)
+                val thumbs = if (disk.exists(d)) disk.list(d) else emptyList()
+                if (!disk.exists(f) && thumbs.isEmpty()) continue
+                val key = keyOrNull(name)
+                if (key == null) {
+                    complete = false
+                    continue
+                }
+                if (disk.exists(f)) SealedFile(disk, f, aad(name)).recrypt(key, target)
+                for (thumb in thumbs) {
+                    val id = thumb.name.removeSuffix(".thumb").toLongOrNull()?.let(::TabId) ?: continue
+                    SealedFile(disk, thumb, thumbAad(name, id)).recrypt(key, target)
+                }
+            }
+            complete
+        } ?: false
     }
     suspend fun awaitWrites() = withContext(io) {}
     fun flush() = runBlocking { awaitWrites() }

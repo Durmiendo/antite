@@ -55,3 +55,4 @@ setup-next = Next
 setup-start = Start
 setup-wait-engine = Waiting for the engine…
 setup-engine-ready = The engine is ready
+engine-source-antite-beta = Antite Beta

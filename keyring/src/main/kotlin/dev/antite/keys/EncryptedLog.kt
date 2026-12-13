@@ -99,9 +99,10 @@ class EncryptedLog(private val disk: Disk, private val file: File, private val k
     fun appendAll(records: List<ByteArray>) {
         check(opened) { "read the log first" }
         if (records.isEmpty()) return
+        val c = cipher()
+        if (records.any { Ciphers.boxSize(c, it.size) > MAX_RECORD }) throw IOException("history record exceeds $MAX_RECORD bytes sealed")
         disk.open(file, Disk.Open.WRITE).use { f ->
             for (r in records) {
-                val c = cipher()
                 val boxed = Ciphers.box(c, key, r, aad(count, lastHash))
                 seen += c
                 f.write(end, ByteBuffer.allocate(4 + boxed.size).putInt(boxed.size).put(boxed).array())

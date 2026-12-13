@@ -79,6 +79,13 @@ class HistoryIndexTest {
     }
 
     @Test
+    fun frequentSiteKeepsTheVisitedPort() {
+        val h = index()
+        h.apply(Event.Visit("https://example.com:8443/path", null, clock))
+        assertEquals("https://example.com:8443/", h.frequent(emptySet(), 1).single().url)
+    }
+
+    @Test
     fun compactingIsWorthItOnlyAfterManyEvents() {
         val h = index()
         repeat(200) { h.apply(Event.Visit("https://a.example/", null, clock)) }

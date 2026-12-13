@@ -8,6 +8,9 @@ import dev.antite.browser.DialogButton
 import dev.antite.browser.UiDialog
 import dev.antite.browser.FormField
 import dev.antite.browser.data.MediaVault
+import dev.antite.browser.data.VaultEntry
+import dev.antite.browser.data.VaultEntryId
+import dev.antite.browser.data.VaultIndex
 import dev.antite.browser.data.VaultFolderId
 import dev.antite.browser.data.VaultShare
 import dev.antite.browser.l10n.T
@@ -15,10 +18,25 @@ import dev.antite.browser.lang.catching
 
 // What can be done to files of the storage, from the grid's selection and from the viewer alike. Files leave the
 // storage only by "Restore" (back to downloads) and "Share", which streams them decrypted (VaultShare).
-fun Browser.vaultMove(items: List<MediaVault.Item>, done: () -> Unit = {}) = pickFolder { target ->
-    mediaVault.move(items, target)
-    toast(T.vaultMoved(count = items.size))
-    done()
+fun Browser.vaultMove(items: List<VaultEntry>, done: () -> Unit = {}) {
+    val selected = items.map { it.id }.toSet()
+    pickFolder(selected) { target -> vaultMoveTo(selected, target, done) }
+}
+
+internal fun Browser.vaultMoveTo(selected: Set<VaultEntryId>, target: VaultFolderId?, done: () -> Unit = {}) {
+    mediaVault.move(selected, target) { result ->
+        result.onSuccess {
+            toast(T.vaultMoved(count = selected.size))
+            done()
+        }.onFailure { error ->
+            toast(when ((error as? VaultIndex.MoveException)?.reason) {
+                VaultIndex.MoveFailure.MISSING -> T.vaultMoveMissing
+                VaultIndex.MoveFailure.CYCLE -> T.vaultMoveCycle
+                VaultIndex.MoveFailure.BROKEN_TARGET -> T.vaultMoveBroken
+                null -> T.vaultUpdateFailed
+            })
+        }
+    }
 }
 
 fun Browser.vaultShare(items: List<MediaVault.Item>) {
@@ -32,18 +50,25 @@ fun Browser.vaultRestore(items: List<MediaVault.Item>, done: () -> Unit = {}) = 
     done()
 }
 
-fun Browser.vaultDelete(items: List<MediaVault.Item>, done: () -> Unit = {}) =
-    confirm(if (items.size == 1) T.vaultDeleteConfirm else T.vaultDeleteCountConfirm(count = items.size), T.actionDelete) {
-        mediaVault.delete(items) { toast(T.vaultDeleted) }
-        done()
+fun Browser.vaultDelete(items: List<VaultEntry>, done: () -> Unit = {}) {
+    val message = when {
+        items.any { it is MediaVault.Folder } -> T.vaultDeleteSelection(count = items.size)
+        items.size == 1 -> T.vaultDeleteConfirm
+        else -> T.vaultDeleteCountConfirm(count = items.size)
     }
+    confirm(message, T.actionDelete) {
+        mediaVault.delete(items.map { it.id }.toSet()) { result ->
+            result.onSuccess { toast(T.vaultDeleted); done() }.onFailure { toast(T.vaultDeleteFailed) }
+        }
+    }
+}
 
-fun Browser.vaultRename(i: MediaVault.Item, done: () -> Unit = {}) {
-    show(UiDialog.Form(T.vaultRename, null, listOf(FormField(T.vaultFileName, i.name, FormField.Kind.NAME)), onConfirm = { v ->
+fun Browser.vaultRename(i: VaultEntry, done: () -> Unit = {}) {
+    val field = if (i is MediaVault.Folder) T.vaultFolderName else T.vaultFileName
+    show(UiDialog.Form(T.vaultRename, null, listOf(FormField(field, i.name, FormField.Kind.NAME)), onConfirm = { v ->
         val name = v[0].trim()
         if (name.isEmpty()) return@Form false
-        mediaVault.rename(i, name)
-        done()
+        mediaVault.rename(i, name) { result -> result.onSuccess { done() }.onFailure { toast(T.vaultUpdateFailed) } }
         true
     }))
 }
@@ -58,14 +83,16 @@ fun Browser.vaultInfo(i: MediaVault.Item) {
 }
 
 // Everything at once, for the viewer's menu and for the selection's "more".
-fun Browser.vaultFileMenu(items: List<MediaVault.Item>, done: () -> Unit = {}) {
+fun Browser.vaultFileMenu(items: List<VaultEntry>, done: () -> Unit = {}) {
     val one = items.singleOrNull()
+    val files = items.filterIsInstance<MediaVault.Item>()
+    val filesOnly = files.isNotEmpty() && files.size == items.size
     show(UiDialog.Items(one?.name ?: T.vaultSelected(count = items.size), listOfNotNull(
         DialogButton(T.vaultToFolder) { vaultMove(items, done) },
-        DialogButton(T.vaultShare) { vaultShare(items) },
+        if (filesOnly) DialogButton(T.vaultShare) { vaultShare(files) } else null,
         one?.let { DialogButton(T.vaultRename) { vaultRename(it, done) } },
-        one?.let { DialogButton(T.vaultInfo) { vaultInfo(it) } },
-        DialogButton(T.vaultRestore) { vaultRestore(items, done) },
+        (one as? MediaVault.Item)?.let { DialogButton(T.vaultInfo) { vaultInfo(it) } },
+        if (filesOnly) DialogButton(T.vaultRestore) { vaultRestore(files, done) } else null,
         DialogButton(T.actionDelete) { vaultDelete(items, done) },
     )))
 }
@@ -80,19 +107,12 @@ fun Browser.vaultFolderName(title: String, name: String, done: (String) -> Unit)
 }
 
 // Every folder by its full path, and the top of the storage.
-internal fun Browser.pickFolder(except: VaultFolderId? = null, done: (VaultFolderId?) -> Unit) {
-    val list = mediaVault.folders.filter { it.id != except }
+internal fun Browser.pickFolder(selected: Set<VaultEntryId>, done: (VaultFolderId?) -> Unit) {
+    val folders = mediaVault.folders
+    val list = folders.filter { VaultIndex.moveFailure(folders, selected, it.id) == null }
         .map { f -> mediaVault.path(f.id).joinToString(" › ") { it.name } to f.id }.sortedBy { it.first.lowercase() }
     show(UiDialog.Items(T.vaultToFolder, listOf(DialogButton(T.vaultNoFolder) { done(null) }) +
         list.map { (name, id) -> DialogButton(name) { done(id) } }))
-}
-
-fun Browser.vaultFolderActions(f: MediaVault.Folder) {
-    show(UiDialog.Items(f.name, listOf(
-        DialogButton(T.vaultFolderRename) { vaultFolderName(T.vaultFolderRename, f.name) { mediaVault.renameFolder(f, it) } },
-        DialogButton(T.vaultToFolder) { pickFolder(f.id) { mediaVault.moveFolder(f, it) } },
-        DialogButton(T.vaultFolderDelete) { confirm(T.vaultFolderDeleteConfirm(name = f.name), T.actionDelete) { mediaVault.deleteFolder(f) } },
-    )))
 }
 
 // Files from the system file chooser go into the open folder.
@@ -113,7 +133,9 @@ internal fun Browser.vaultSortMenu(current: String, onSort: (String) -> Unit) {
 // "+" at the top: a folder or files, both into the open folder.
 internal fun Browser.vaultAddMenu(folder: VaultFolderId?, onFolder: (VaultFolderId?) -> Unit) {
     show(UiDialog.Items(T.vaultAdd, listOf(
-        DialogButton(T.vaultFolderNew) { vaultFolderName(T.vaultFolderNew, "") { mediaVault.addFolder(it, folder) { f -> onFolder(f.id) } } },
+        DialogButton(T.vaultFolderNew) { vaultFolderName(T.vaultFolderNew, "") { name ->
+            mediaVault.addFolder(name, folder) { result -> result.onSuccess { onFolder(it.id) }.onFailure { toast(T.vaultUpdateFailed) } }
+        } },
         DialogButton(T.vaultAddFiles) { vaultImport(folder) },
     )))
 }

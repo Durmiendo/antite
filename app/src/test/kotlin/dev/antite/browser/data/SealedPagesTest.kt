@@ -70,6 +70,19 @@ class SealedPagesTest {
     }
 
     @Test
+    fun closedTabsAndPinsKeepDistinctIdsWithTheSameClockAfterRestart() {
+        ClosedTabs(files()) { 1000 }.add(work, "https://example.com/", null, null)
+        val closed = ClosedTabs(files()) { 1000 }
+        closed.add(work, "https://example.org/", null, null)
+        assertEquals(2, closed.list(listOf(work), null).map { it.id }.toSet().size)
+
+        NtpStore(files()) { 1000 }.add("work", "https://example.com/", "First")
+        val pins = NtpStore(files()) { 1000 }
+        pins.add("work", "https://example.org/", "Second")
+        assertEquals(2, pins.pins(listOf("work")).map { it.id }.toSet().size)
+    }
+
+    @Test
     fun eachCategoryHasItsOwnPinsAndOrder() {
         val names = listOf(HistoryStore.NONE, "work")
         val s = NtpStore(files()) { clock++ }

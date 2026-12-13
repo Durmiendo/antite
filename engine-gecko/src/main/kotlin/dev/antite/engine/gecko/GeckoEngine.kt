@@ -230,8 +230,7 @@ class GeckoEngine private constructor(internal val context: Context) : Engine {
                 return@accept
             }
             fun header(name: String) = resp.headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
-            val r = DownloadRequest(resp.uri, header("content-disposition"), header("content-type"), body,
-                header("content-length")?.trim()?.toLongOrNull() ?: -1)
+            val r = responseDownload(resp.uri, body, ::header)
             main.post { done(r) }
         }, { main.post { done(null) } })
     }

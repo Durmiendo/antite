@@ -23,6 +23,8 @@ android {
         def publisherKey = rootProject.file('keys/publisher.pub.pem').readLines().findAll { !it.startsWith('-----') }.join('')
         buildConfigField 'String', 'PUBLISHER_KEY', "\"$publisherKey\""
         buildConfigField 'String', 'ENGINE_INDEX_URL', "\"$engineIndexUrl\""
+        def stableIndexUrl = engineIndexUrl.replace('/beta/engines.json', '/main/engines.json')
+        buildConfigField 'String', 'ENGINE_STABLE_INDEX_URL', "\"$stableIndexUrl\""
         buildConfigField 'boolean', 'TAB_TIMING', 'false'
     }
 

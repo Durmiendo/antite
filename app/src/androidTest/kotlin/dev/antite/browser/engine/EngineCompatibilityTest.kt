@@ -3,7 +3,9 @@ package dev.antite.browser.engine
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -52,6 +54,29 @@ class EngineCompatibilityTest {
 
         assertTrue(File(installed, EngineStore.READY).isFile)
         assertArrayEquals(elf, File(installed, "lib/libxul.so").readBytes())
+    }
+
+    @Test
+    fun betaSwitchesBetweenBothOfficialSources() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs = app.getSharedPreferences("source-switch-test", android.content.Context.MODE_PRIVATE)
+        val context = object : android.content.ContextWrapper(app) {
+            override fun getSharedPreferences(name: String, mode: Int) = prefs
+        }
+        try {
+            val sources = Sources.enabled(context).filter { it.builtin }
+            assumeTrue(sources.size == 2)
+            val (beta, stable) = sources
+            assertTrue(beta.url.endsWith("/beta/engines.json"))
+            assertTrue(stable.url.endsWith("/main/engines.json"))
+            assertEquals(beta.id, Sources.updateSource(context).id)
+            Sources.setUpdateSource(context, stable.id)
+            assertEquals(stable.id, Sources.updateSource(context).id)
+            Sources.setUpdateSource(context, beta.id)
+            assertEquals(beta.id, Sources.updateSource(context).id)
+        } finally {
+            prefs.edit().clear().commit()
+        }
     }
 
     private fun artifact(name: String, data: ByteArray): String {

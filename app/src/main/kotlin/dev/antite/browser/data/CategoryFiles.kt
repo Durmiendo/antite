@@ -83,10 +83,15 @@ class CategoryFiles(
     }
 
     // Documents of every kind sealed with another cipher than the current one, sealed again; pieces too.
-    fun recrypt(names: Collection<String>, kinds: Collection<String>) {
+    fun recrypt(names: Collection<String>, kinds: Collection<String>): Boolean {
         val target = cipher()
+        var complete = true
         for (name in names) {
-            val k = key(name) ?: continue
+            val k = key(name)
+            if (k == null) {
+                if (kinds.any { disk.exists(file(name, it)) || pieces(name, it).isNotEmpty() }) complete = false
+                continue
+            }
             for (kind in kinds) {
                 val f = file(name, kind)
                 if (disk.exists(f)) SealedFile(disk, f, aad(name, kind)).recrypt(k, target)
@@ -96,5 +101,6 @@ class CategoryFiles(
                 }
             }
         }
+        return complete
     }
 }

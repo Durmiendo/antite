@@ -48,13 +48,21 @@ class Categories(private val context: Context, private val prefs: Prefs) {
 
     private val dir = File(context.filesDir, "categories")
     val list = mutableStateListOf<TabCategory>()
+    var loadError: Int? = null
+        private set
 
     init {
-        catching {
-            val arr = JSONArray(prefs.string(PREF, "[]"))
-            for (i in 0 until arr.length()) {
+        val arr = catching { JSONArray(prefs.string(PREF, "[]")) }.onFailure {
+            loadError = 0
+            Log.w("Antite", "tab categories unreadable", it)
+        }.getOrNull()
+        val ids = HashSet<CategoryId>()
+        for (i in 0 until (arr?.length() ?: 0)) {
+            catching {
+                checkNotNull(arr)
                 val o = arr.getJSONObject(i)
-                val id = CategoryId.parse(o.getString("id")) ?: continue
+                val id = CategoryId.parse(o.getString("id")) ?: throw java.io.IOException("invalid category id")
+                if (!ids.add(id)) throw java.io.IOException("duplicate category id")
                 list += TabCategory(id, o.optString("name"), o.optInt("color", COLORS[0]),
                     o.optString("icon").ifEmpty { null }, o.optBoolean("protect"), o.optBoolean("lock"))
                     .apply {
@@ -62,13 +70,17 @@ class Categories(private val context: Context, private val prefs: Prefs) {
                         closeMode = CategoryCloseMode.entries.firstOrNull { it.name == o.optString("closeMode") } ?: CategoryCloseMode.STRICT
                         downloadSubfolder = DownloadSubfolder.parse(o.optString("downloadSubfolder"))
                     }
+            }.onFailure {
+                if (loadError == null) loadError = i + 1
+                Log.w("Antite", "tab category ${i + 1} unreadable", it)
             }
-        }.onFailure { Log.w("Antite", "tab categories unreadable", it) }
+        }
     }
 
     fun byId(id: CategoryId?) = list.firstOrNull { it.id == id }
 
     fun save() {
+        if (loadError != null) return
         val arr = JSONArray()
         list.forEach { c ->
             arr.put(JSONObject().put("id", c.id.value).put("name", c.name).put("color", c.color).put("protect", c.protectDownloads).put("lock", c.locked)
@@ -88,12 +100,14 @@ class Categories(private val context: Context, private val prefs: Prefs) {
     }
 
     fun delete(c: TabCategory) {
+        if (loadError != null) return
         list.remove(c)
         c.icon?.let { File(dir, it).delete() }
         save()
     }
 
     fun move(c: TabCategory, delta: Int) {
+        if (loadError != null) return
         val i = list.indexOf(c)
         val j = i + delta
         if (i < 0 || j !in list.indices) return

@@ -3,6 +3,7 @@ package dev.antite.browser
 import android.net.Uri
 import androidx.lifecycle.lifecycleScope
 import dev.antite.browser.data.CategoryId
+import dev.antite.browser.data.HistoryStore
 import dev.antite.browser.data.Tab
 import dev.antite.browser.l10n.T
 import dev.antite.browser.lang.catching
@@ -119,7 +120,7 @@ fun Browser.clearData(cache: Boolean, siteData: Boolean, permissions: Boolean, h
         if (permissions) add(DataKind.PERMISSIONS)
     }
     activity.lifecycleScope.launch {
-        val historyCleared = !history || catching {
+        val historyCleared = !history || categories.loadError == null && catching {
             val ids = listOf<CategoryId?>(null) + categories.list.map { it.id }
             db.io {
                 eraseHistory(ids)
@@ -130,10 +131,15 @@ fun Browser.clearData(cache: Boolean, siteData: Boolean, permissions: Boolean, h
                 it.engineTab?.purgeHistory()
                 it.state = null
             }
-            saveNow()
-            store.awaitWrites()
-        }.isSuccess
-        engine.storage.clear(kinds) { ok -> toast(if (ok && historyCleared) T.clearDataDone else T.clearDataFailed) }
+            saveNow(ids.mapTo(HashSet()) { HistoryStore.nameOf(it) }).await()
+        }.getOrDefault(false)
+        engine.storage.clear(kinds) { ok ->
+            toast(when {
+                !ok -> T.clearDataFailed
+                !historyCleared -> T.clearDataHistoryIncomplete
+                else -> T.clearDataDone
+            })
+        }
     }
 }
 
@@ -165,18 +171,26 @@ fun Browser.restoreClosed(id: Long, category: CategoryId?) {
     val version = locks.categoryVersion(category)
     overlay = Overlay.NONE
     activity.lifecycleScope.launch {
-        val c = db.io {
-            if (locks.categoryAccess(category, version)) closedTabs.take(id, category) else null
-        } ?: return@launch
-        if (!locks.categoryAccess(category, version)) return@launch
-        val t = Tab.create(false)
-        t.url = c.url
-        t.title = c.title ?: ""
-        t.state = c.state
-        t.category = c.category?.takeIf { categories.byId(it) != null }
-        tabs.add(t)
-        switchTo(t)
-        scheduleSave()
+        catching {
+            val c = db.io { if (locks.categoryAccess(category, version)) closedTabs.find(id, category) else null } ?: return@launch
+            if (!locks.categoryAccess(category, version)) return@launch
+            val t = tabs.firstOrNull { it.category == c.category && it.restoredFrom == id } ?: Tab.create(false).also {
+                it.url = c.url
+                it.title = c.title ?: ""
+                it.state = c.state
+                it.category = c.category
+                it.restoredFrom = id
+                tabs.add(it)
+            }
+            val name = HistoryStore.nameOf(c.category)
+            if (!saveNow(setOf(name)).await()) throw java.io.IOException("restored tab not saved")
+            if (!locks.categoryAccess(category, version)) return@launch
+            db.io { if (locks.categoryAccess(category, version)) closedTabs.take(id, category) }
+            if (locks.categoryAccess(category, version) && t in tabs) switchTo(t)
+        }.onFailure {
+            android.util.Log.w("Antite", "closed tab not restored", it)
+            if (locks.categoryAccess(category, version)) toast(T.libraryChangeFailed)
+        }
     }
 }
 

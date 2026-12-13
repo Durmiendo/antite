@@ -206,7 +206,9 @@ class Vault private constructor(private val context: Context) : SQLiteOpenHelper
             arrayOf(hostOf(origin), username ?: ""),
         ).use { if (it.moveToFirst()) SavedLogin(it.getString(0), it.getString(1), it.getString(2), it.getLong(3)) else null }
 
-    fun saveLogin(e: Login) {
+    fun saveLogin(e: Login) = saveLogin(e, strict = false)
+
+    private fun saveLogin(e: Login, strict: Boolean) {
         if (e.origin.isEmpty() || e.password.isEmpty()) return
         val now = System.currentTimeMillis()
         val v = ContentValues().apply {
@@ -223,7 +225,7 @@ class Vault private constructor(private val context: Context) : SQLiteOpenHelper
         if (id != null && db.update("logins", v, "guid=?", arrayOf(id)) > 0) return
         v.put("guid", id ?: newGuid())
         v.put("created", now)
-        db.insert("logins", null, v)
+        if (strict) db.insertOrThrow("logins", null, v) else db.insert("logins", null, v)
     }
 
     fun editLogin(guid: String, username: String, password: String) {
@@ -350,29 +352,16 @@ class Vault private constructor(private val context: Context) : SQLiteOpenHelper
         email = o.optString("email"),
     )
 
-    fun importCsv(input: InputStream): Int {
-        val r = input.bufferedReader(Charsets.UTF_8)
-        val header = Csv.readRow(r) ?: return 0
-        fun col(vararg names: String) = header.indexOfFirst {
-            it.trim().lowercase(Locale.ROOT).replace("\uFEFF", "") in names
+    fun importCsv(input: InputStream): Csv.Imported {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val result = Csv.importPasswords(input) { saveLogin(it, strict = true) }
+            db.setTransactionSuccessful()
+            return result
+        } finally {
+            db.endTransaction()
         }
-        val url = col("url", "origin", "login_uri")
-        val user = col("username", "login_username")
-        val pass = col("password", "login_password")
-        if (url < 0 || pass < 0) throw IOException("no url/password columns")
-        var n = 0
-        while (true) {
-            val row = Csv.readRow(r) ?: break
-            val u = row.getOrNull(url)?.trim().orEmpty()
-            val p = row.getOrNull(pass).orEmpty()
-            if (u.isEmpty() || p.isEmpty()) continue
-            val parsed = Uri.parse(if ("://" in u) u else "https://$u")
-            val host = parsed.host ?: continue
-            val origin = "${parsed.scheme}://$host" + if (parsed.port > 0) ":${parsed.port}" else ""
-            saveLogin(Login(null, origin, origin, null, if (user >= 0) row.getOrNull(user).orEmpty() else "", p))
-            n++
-        }
-        return n
     }
 
     fun exportCsv(out: OutputStream): Int {

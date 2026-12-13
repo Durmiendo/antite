@@ -63,6 +63,16 @@ fun Browser.askPassword(title: String, then: () -> Unit, cancelled: () -> Unit =
     }, onDismiss = { if (!ok) cancelled() }))
 }
 
+internal fun Browser.confirmStoragePassword(confirmed: () -> Unit) {
+    show(UiDialog.Password(T.storageUnlockTitle, onSubmit = { chars, done ->
+        val bytes = chars.toSecretBytes()
+        keyWork({ ring.unlock(bytes, verifyOnly = true) }) { error ->
+            done(error)
+            if (error == null) confirmed()
+        }
+    }))
+}
+
 // Passwords, addresses and cards: the device unlock as before, or the key ring's password when it has one.
 fun Browser.unlockSecrets(reason: String, ok: () -> Unit, cancelled: () -> Unit = {}) {
     if (!ring.mode.usesPassword) return Auth.require(activity, reason, ok, cancelled)
@@ -120,7 +130,7 @@ fun Browser.setCipher(c: Cipher256, changed: () -> Unit) {
         prefs.edit { putInt(Secure.PREF_CIPHER, c.id) }
         changed()
         toast(T.keysCipherWorking)
-        recryptAll(c) { e, _ -> toast(e ?: T.keysApplied) }
+        recryptAll(c) { e, complete -> toast(e ?: if (complete) T.keysApplied else T.keysCipherIncomplete) }
     }
 }
 
@@ -128,17 +138,20 @@ fun Browser.setCipher(c: Cipher256, changed: () -> Unit) {
 // history logs and the key ring's password boxes. Each store survives a stop on its own. complete: nothing is left in
 // another cipher.
 private fun Browser.recryptAll(c: Cipher256, done: (error: String?, complete: Boolean) -> Unit) {
-    mediaVault.recrypt(c) {
-        var left = true
+    mediaVault.recrypt(c) { failure ->
+        var complete = false
         keyWork({
             kotlinx.coroutines.runBlocking { vault.io { recrypt() } }
             categoryKeys.rewrap()
-            history.recrypt()
-            store.recrypt()
-            recryptPages()
+            val historyDone = history.recrypt()
+            val tabsDone = store.recrypt(tabNames())
+            val pagesDone = recryptPages()
             if (ring.needsRewrap()) ring.rewrap()
-            left = !mediaVault.opened || mediaVault.waitsForCipher(c)
-        }) { e -> done(e, e == null && !left) }
+            complete = historyDone && tabsDone && pagesDone && mediaVault.opened && !mediaVault.waitsForCipher(c)
+        }) { e ->
+            val error = e ?: failure?.let { T.keysFailed(reason = it.message ?: it.javaClass.simpleName) }
+            done(error, error == null && complete)
+        }
     }
 }
 
@@ -157,6 +170,6 @@ fun Browser.moveCipher() {
     recryptAll(Secure.cipher(activity)) { e, complete ->
         cipherMoving = false
         if (complete) prefs.edit { putBoolean(CIPHER_MOVED, true) }
-        else Log.w("Antite", "cipher move not finished: ${e ?: "vault files left"}")
+        else Log.w("Antite", "cipher move not finished: ${e ?: "protected data left"}")
     }
 }

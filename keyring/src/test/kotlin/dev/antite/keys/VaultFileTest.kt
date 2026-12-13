@@ -97,6 +97,38 @@ class VaultFileTest {
     }
 
     @Test
+    fun streamAndFullVerificationAgreeOnEmptyAndTrailingData() {
+        for (cipher in Cipher256.entries) {
+            val empty = write(ByteArray(0), cipher)
+            assertArrayEquals(ByteArray(0), read(empty))
+            empty.writeBytes(empty.readBytes().also { it[it.lastIndex] = (it.last().toInt() xor 1).toByte() })
+            assertThrows(IOException::class.java) { read(empty) }
+            assertThrows(IOException::class.java) { VaultFile.Reader(disk, empty, keyOf(key)).use { it.verify() } }
+
+            val full = write(data(VaultFile.CHUNK), cipher)
+            full.appendBytes(ByteArray(cipher.overhead))
+            assertThrows(IOException::class.java) { read(full) }
+            assertThrows(IOException::class.java) { VaultFile.Reader(disk, full, keyOf(key)).use { it.verify() } }
+        }
+    }
+
+    @Test
+    fun authenticatedChunkCanBeReadAgainAfterAnotherChunkFails() {
+        val plain = data(2 * VaultFile.CHUNK)
+        val f = write(plain)
+        f.writeBytes(f.readBytes().also { it[it.lastIndex] = (it.last().toInt() xor 1).toByte() })
+        VaultFile.Reader(disk, f, keyOf(key)).use { reader ->
+            val first = ByteArray(32)
+            val retry = ByteArray(first.size)
+            assertEquals(first.size, reader.read(0, first, 0, first.size))
+            assertThrows(IOException::class.java) { reader.read(VaultFile.CHUNK.toLong(), retry, 0, retry.size) }
+            assertEquals(retry.size, reader.read(0, retry, 0, retry.size))
+            assertArrayEquals(plain.copyOf(first.size), first)
+            assertArrayEquals(first, retry)
+        }
+    }
+
+    @Test
     fun anotherCipherInTheHeaderIsRefused() {
         val f = write(data(1000), Cipher256.XCHACHA)
         val bytes = f.readBytes().also { it[5] = Cipher256.AES.id.toByte() }

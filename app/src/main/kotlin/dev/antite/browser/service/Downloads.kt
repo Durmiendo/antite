@@ -155,9 +155,10 @@ class Downloads(private val b: Browser) {
     // Straight into the secure storage: no row in downloads, and the notification does not name the file.
     private fun toVault(t: Transfer, name: String, mime: String, total: Long, source: String) = b.activity.lifecycleScope.launch {
         val vault = b.mediaVault
-        val item = catching { vault.reserveDownload(name, mime, source, t.folder) }.getOrNull()
+        val item = catching { vault.reserveDownload(name, mime, source, t.folder) }
+            .onFailure { android.util.Log.w("Antite", "vault download not reserved", it) }.getOrNull()
         if (item == null) {
-            if (t in pending) b.toast(T.downloadFailed)
+            if (t in pending) b.toast(T.downloadVaultNotReserved)
             abandon(t)
             return@launch
         }
@@ -172,7 +173,9 @@ class Downloads(private val b: Browser) {
                 vault.output(item).use { out ->
                     val buf = ByteArray(64 * 1024)
                     while (true) {
-                        val n = input.read(buf)
+                        val n = try { input.read(buf) } catch (e: java.io.EOFException) {
+                            throw DownloadOutput.Failure(DownloadOutput.Stage.LENGTH, e)
+                        }
                         if (n < 0) break
                         out.write(buf, 0, n)
                         done += n
@@ -180,15 +183,22 @@ class Downloads(private val b: Browser) {
                     }
                 }
             }
+            if (t.body is java.io.ByteArrayInputStream) DownloadOutput.checkLength(done, total)
+            catching { vault.finishDownload(item) }.onFailure { throw DownloadOutput.Failure(DownloadOutput.Stage.VAULT, it) }
         }
         task.total = total
-        task.onDone = { status, _ ->
+        task.onDone = { status, error ->
             if (status == DownloadService.DONE) {
-                vault.receive(item, done)
-                if (!task.confidential) b.toast(T.dlVaultDone)
+                vault.receive(item) { result ->
+                    if (!task.confidential) b.toast(when (result.getOrNull()) {
+                        true -> T.dlVaultDone
+                        false -> T.dlVaultDeferred
+                        null -> T.dlVaultIndexFailed
+                    })
+                }
             } else {
                 vault.discard(item)
-                if (!task.confidential && status == DownloadService.FAILED) b.toast(T.downloadFailed)
+                if (!task.confidential && status == DownloadService.FAILED) b.toast(DownloadOutput.message(error))
             }
         }
         b.toast(T.dlVaultStarted)
@@ -211,17 +221,27 @@ class Downloads(private val b: Browser) {
             b.activity.contentResolver.takePersistableUriPermission(chosen,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
         }
-        b.toast(T.downloadStarted(name = name))
-        askNotifications()
         b.activity.lifecycleScope.launch {
-            val id = b.db.io { addDownload(name, mime, source, t.category) }
+            val id = catching { b.db.io { addDownload(name, mime, source, t.category) } }.getOrElse {
+                android.util.Log.w("Antite", "download not added to the list", it)
+                if (t in pending) b.toast(T.downloadFailureStart)
+                abandon(t)
+                return@launch
+            }
             if (!handOff(t)) {
-                b.db.io { deleteDownload(id) }
+                catching { b.db.io { deleteDownload(id) } }.onFailure { android.util.Log.w("Antite", "unused download row not removed", it) }
                 abandon(t)
                 return@launch
             }
             val path = t.folder?.let { "${Environment.DIRECTORY_DOWNLOADS}/$it" }
-            DownloadService.enqueue(b.activity, DownloadService.Task(id, name, mime, total, chosen, t.body, category = t.category, relativePath = path))
+            val task = DownloadService.Task(id, name, mime, total, chosen, t.body, category = t.category, relativePath = path,
+                expectedLength = if (t.body is java.io.ByteArrayInputStream) total else -1)
+            task.onDone = { status, error ->
+                if (!task.confidential && status == DownloadService.FAILED) b.toast(DownloadOutput.message(error))
+            }
+            DownloadService.enqueue(b.activity, task)
+            b.toast(T.downloadStarted(name = name))
+            askNotifications()
             revision.intValue++
         }
     }
@@ -258,13 +278,18 @@ class Downloads(private val b: Browser) {
             val safeEnd = if (clean[end - 1].isHighSurrogate()) end - 1 else end
             return clean.substring(0, safeEnd) + extension
         }
-        fun status(e: Entry): String = when (e.extra?.split('|')?.firstOrNull()) {
-            DownloadService.DONE -> T.downloadStatusDone
-            DownloadService.FAILED -> T.downloadStatusFailed
-            DownloadService.CANCELLED -> T.downloadStatusCancelled
-            else -> when (val p = DownloadService.progress[e.id]) {
-                null, -1f -> T.downloadStatusLoading
-                else -> T.downloadStatusPercent(percent = (p * 100).toInt())
+        fun status(e: Entry): String {
+            DownloadService.indexFailures[e.id]?.let { return DownloadOutput.message(it) }
+            return when (e.extra?.split('|')?.firstOrNull()) {
+                DownloadService.DONE -> T.downloadStatusDone
+                DownloadService.FAILED -> e.extra?.split('|')?.getOrNull(4)?.takeIf(String::isNotEmpty)
+                    ?.let { DownloadOutput.message(it) } ?: T.downloadStatusFailed
+                DownloadService.CANCELLED -> T.downloadStatusCancelled
+                else -> when (val p = DownloadService.progress[e.id]) {
+                    null -> if (DownloadService.isActive(e.id)) T.downloadStatusLoading else T.downloadStatusFailed
+                    -1f -> T.downloadStatusLoading
+                    else -> T.downloadStatusPercent(percent = (p * 100).toInt())
+                }
             }
         }
 

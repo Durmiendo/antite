@@ -125,7 +125,7 @@ internal fun keysPage(b: Browser) = SettingsPage(T.keysTitle) { nav ->
                 nav.push(T.keysCipher) { n ->
                     RadioPage(b, n, T.keysCipher, all.map { cipherName(it) }, { all.indexOf(Secure.cipher(b.activity)) }) { i ->
                         n.pop {}
-                        if (all[i] != Secure.cipher(b.activity)) b.setCipher(all[i]) { Secure.revision.intValue++ }
+                        b.setCipher(all[i]) { Secure.revision.intValue++ }
                     }
                 }
             })

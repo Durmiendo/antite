@@ -41,4 +41,39 @@ class SourcesTest {
         val p384 = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp384r1")) }.genKeyPair().public
         assertThrows(SourceException::class.java) { Sources.parseKey(Base64.getEncoder().encodeToString(p384.encoded)) }
     }
+
+    private val beta = "https://example.com/beta/engines.json"
+    private val stable = "https://example.com/main/engines.json"
+
+    @Test
+    fun betaAddsTheStableSourceWithoutChangingThePrimaryId() {
+        val sources = Sources.read(null, beta, stable)
+        assertEquals(listOf(beta, stable), sources.map { it.url })
+        assertEquals(Sources.BUILTIN, sources.first().id)
+        assertEquals(2, sources.map { it.id }.distinct().size)
+        assertEquals(1, sources.map { it.key }.distinct().size)
+        assertTrue(sources.all { it.builtin && it.enabled })
+    }
+
+    @Test
+    fun aCustomOnlyConfigurationStaysCustomOnly() {
+        val saved = """[
+            {"id":"builtin","enabled":false},
+            {"id":"mirror","name":"Mirror","url":"https://example.net/index","key":"mirror","enabled":true}
+        ]"""
+        val sources = Sources.read(saved, beta, stable)
+        assertEquals("mirror", sources.single { it.enabled }.id)
+        assertFalse(sources.single { it.url == stable }.enabled)
+    }
+
+    @Test
+    fun theStableBuildCanReadAPreferenceFileSavedByBeta() {
+        val betaSources = Sources.read(null, beta, stable)
+        val saved = betaSources.joinToString(prefix = "[", postfix = "]") {
+            """{"id":"${it.id}","enabled":${it.url == stable}}"""
+        }
+        val sources = Sources.read(saved, stable, stable)
+        assertEquals(stable, sources.single().url)
+        assertTrue(sources.single().enabled)
+    }
 }

@@ -115,6 +115,8 @@ object Secure {
             }
         }
 
+        fun contains(alias: String): Boolean = store().containsAlias(alias)
+
         override fun destroy(alias: String) = store().deleteEntry(alias)
     }
 
@@ -131,9 +133,11 @@ object Secure {
         override fun open(box: ByteArray) = Keystore.unwrap(ALIAS, box)
     }
 
+    fun categoryKeyPrefix(name: String) = "antite-category-$name"
+
     // The ring of a locked category: its one data key under the device unlock, a password of its own, or both.
     fun categoryRing(context: Context, name: String, dir: File) = KeyRing(disk(context), dir, AuthKeystore, Argon2,
-        prefix = "antite-category-$name", cipher = { cipher(context) }, domains = listOf(CategoryKeys.DATA), first = listOf(CategoryKeys.DATA))
+        prefix = categoryKeyPrefix(name), cipher = { cipher(context) }, domains = listOf(CategoryKeys.DATA), first = listOf(CategoryKeys.DATA))
 
     // The derived key goes straight into the key core; the password is copied into guarded memory there and wiped.
     object Argon2 : KeyRing.Kdf {

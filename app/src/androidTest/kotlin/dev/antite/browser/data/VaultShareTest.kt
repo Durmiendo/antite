@@ -45,7 +45,7 @@ class VaultShareTest {
         val data = Random(21).nextBytes(2 * 1024 * 1024)
         val item = vault.reserve("share-test-${System.nanoTime()}.bin", "application/octet-stream", "")
         vault.output(item).use { it.write(data) }
-        vault.receive(item, data.size.toLong())
+        vault.receive(item)
         waitFor("the file joins the storage") { vault.items.any { it.id == item.id } }
         val stored = vault.items.first { it.id == item.id }
         try {

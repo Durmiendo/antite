@@ -26,10 +26,15 @@ class SourceException(message: String) : Exception(message)
 
 object Sources {
     const val BUILTIN = "builtin"
+    private const val STABLE = "builtin-stable"
     private const val UPDATE = "updateSource"
 
-    fun builtin(enabled: Boolean = true) =
-        Source(BUILTIN, "Antite", BuildConfig.ENGINE_INDEX_URL, BuildConfig.PUBLISHER_KEY, enabled, builtin = true)
+    private fun official(primary: String, stable: String): List<Source> {
+        val beta = primary != stable
+        val builtin = Source(BUILTIN, if (beta) T.engineSourceAntiteBeta else "Antite", primary, BuildConfig.PUBLISHER_KEY, true, builtin = true)
+        return if (!beta) listOf(builtin)
+        else listOf(builtin, Source(STABLE, "Antite", stable, BuildConfig.PUBLISHER_KEY, true, builtin = true))
+    }
 
     fun fingerprint(key: String): String = MessageDigest.getInstance("SHA-256")
         .digest(Base64.getDecoder().decode(key))
@@ -52,14 +57,25 @@ object Sources {
 
     private fun state(context: Context) = EngineUpdates.state(context)
 
-    fun list(context: Context): List<Source> {
-        val raw = state(context).getString("sources", null) ?: return listOf(builtin())
+    fun list(context: Context) = read(state(context).getString("sources", null), BuildConfig.ENGINE_INDEX_URL, BuildConfig.ENGINE_STABLE_INDEX_URL)
+
+    internal fun read(raw: String?, primary: String, stable: String): List<Source> {
+        val builtin = official(primary, stable).associateBy { it.id }
+        if (raw == null) return builtin.values.toList()
         val arr = JSONArray(raw)
-        return List(arr.length()) { i ->
-            val o = arr.getJSONObject(i)
-            if (o.getString("id") == BUILTIN) builtin(o.optBoolean("enabled", true))
-            else Source(o.getString("id"), o.getString("name"), o.getString("url"), o.getString("key"), o.optBoolean("enabled", true))
+        val saved = buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val id = o.getString("id")
+                val enabled = o.optBoolean("enabled", true)
+                val source = builtin[id]?.copy(enabled)
+                if (source != null) add(source)
+                else if (id != STABLE) add(Source(id, o.getString("name"), o.getString("url"), o.getString("key"), enabled))
+            }
         }
+        val addedEnabled = saved.firstOrNull { it.id == BUILTIN }?.enabled ?: true
+        val all = saved + builtin.values.filter { source -> saved.none { it.id == source.id } }.map { it.copy(addedEnabled) }
+        return if (all.any { it.enabled }) all else all.map { if (it.id == BUILTIN) it.copy(true) else it }
     }
 
     fun enabled(context: Context) = list(context).filter { it.enabled }

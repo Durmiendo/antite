@@ -4,12 +4,15 @@ import android.database.sqlite.SQLiteDatabase
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.antite.browser.data.SecretBox
+import dev.antite.browser.data.HistoryStore
 import dev.antite.browser.data.Secure
 import dev.antite.browser.data.Vault
 import dev.antite.keys.BackupCipher
 import dev.antite.keys.Cipher256
 import dev.antite.keys.Ciphers
+import dev.antite.keys.CategoryKeys
 import dev.antite.keys.CoreKey
+import dev.antite.keys.HistoryKeys
 import dev.antite.keys.KeyRing
 import dev.antite.keys.VaultFile
 import dev.antite.keys.WrongPasswordException
@@ -37,6 +40,7 @@ class DataTransferTest {
     private lateinit var src: File
     private lateinit var dst: File
     private val cookies = Random(7).nextBytes(3 * BackupCipher.CHUNK + 123)
+    private val tabs = """{"tabs":[{"id":1,"url":"https://example.com/"}],"selected":1}"""
     // Each side has its own key ring where the app keeps it, with Keystore aliases of the tests' own.
     private lateinit var srcRing: KeyRing
     private lateinit var dstRing: KeyRing
@@ -47,7 +51,7 @@ class DataTransferTest {
         base = File(context.cacheDir, "transfer-test").apply { deleteRecursively(); mkdirs() }
         src = File(base, "src")
         dst = File(base, "dst")
-        write(src, "files/tabs.json", "[1,2,3]".toByteArray())
+        write(src, "files/tabs.json", tabs.toByteArray())
         write(src, "files/mozilla/x.default/cookies.sqlite", cookies)
         write(src, "shared_prefs/antite.xml", "<map/>".toByteArray())
         File(src, "files/empty").mkdirs()
@@ -76,13 +80,21 @@ class DataTransferTest {
     private fun vault(file: File) {
         file.parentFile!!.mkdirs()
         SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
-            db.execSQL("CREATE TABLE logins (guid TEXT PRIMARY KEY, password TEXT NOT NULL)")
-            db.execSQL("CREATE TABLE addresses (guid TEXT PRIMARY KEY, data TEXT NOT NULL)")
-            db.execSQL("CREATE TABLE cards (guid TEXT PRIMARY KEY, number TEXT NOT NULL)")
-            db.execSQL("INSERT INTO logins VALUES ('a', ?)", arrayOf(seal("pw-alice")))
-            db.execSQL("INSERT INTO addresses VALUES ('h', ?)", arrayOf(seal("{\"name\":\"Ivan\"}")))
-            db.execSQL("INSERT INTO cards VALUES ('c', ?)", arrayOf(seal("4111111111111111")))
+            vaultSchema(db)
+            login(db, seal("pw-alice"))
+            db.execSQL("INSERT INTO addresses (guid, data, used) VALUES ('h', ?, 0)", arrayOf(seal("{\"name\":\"Ivan\"}")))
+            db.execSQL("INSERT INTO cards (guid, number, last4, used) VALUES ('c', ?, '1111', 0)", arrayOf(seal("4111111111111111")))
         }
+    }
+
+    private fun vaultSchema(db: SQLiteDatabase) {
+        Vault.get(context).onCreate(db)
+        db.version = Vault.VERSION
+    }
+
+    private fun login(db: SQLiteDatabase, password: String) {
+        db.execSQL("INSERT INTO logins (guid, origin, host, username, password, created, used) " +
+            "VALUES ('a', 'https://example.com', 'example.com', 'alice', ?, 0, 0)", arrayOf(password))
     }
 
     private fun column(file: File, table: String, column: String): Map<String, String> =
@@ -102,10 +114,33 @@ class DataTransferTest {
         DataTransfer.import(context, dst, ByteArrayInputStream(backup), backup.size.toLong(), password.toCharArray(), dstRing) {}
 
     @Test
+    fun importWithAMissingCategoryDeviceKeyLeavesTheCurrentProfile() {
+        val category = "test-transfer-missing-device-key"
+        val prefix = Secure.categoryKeyPrefix(category)
+        val domain = dev.antite.keys.CategoryKeys.DATA
+        val dir = File(src, "files/history/keys/locked-$category")
+        val key = "$prefix-$domain-1"
+        try {
+            KeyRing(Secure.disk(context), dir, Secure.Keystore, Secure.Argon2, prefix,
+                domains = listOf(domain), first = listOf(domain)).apply { create(); lock() }
+            val backup = export("secret")
+            Secure.Keystore.destroy(key)
+
+            val error = org.junit.Assert.assertThrows(java.io.IOException::class.java) { import(backup, "secret") }
+            assertTrue(error.message.orEmpty().contains(category))
+            assertEquals("old", File(dst, "files/old.txt").readText())
+            assertFalse(File(dst, "transfer.commit").exists())
+            assertFalse(File(dst, "transfer-in").exists())
+        } finally {
+            Secure.Keystore.destroy(key)
+        }
+    }
+
+    @Test
     fun roundTripRestoresEverything() {
         import(export("secret"), "secret")
 
-        assertEquals("[1,2,3]", File(dst, "files/tabs.json").readText())
+        assertEquals(tabs, File(dst, "files/tabs.json").readText())
         assertArrayEquals(cookies, File(dst, "files/mozilla/x.default/cookies.sqlite").readBytes())
         assertEquals("<map/>", File(dst, "shared_prefs/antite.xml").readText())
         assertTrue(File(dst, "files/empty").isDirectory)
@@ -132,10 +167,8 @@ class DataTransferTest {
     fun oldBackupGetsItsSecretsSealedHere() {
         val db = File(base, "old-vault.db")
         SQLiteDatabase.openOrCreateDatabase(db, null).use {
-            it.execSQL("CREATE TABLE logins (guid TEXT PRIMARY KEY, password TEXT NOT NULL)")
-            it.execSQL("CREATE TABLE addresses (guid TEXT PRIMARY KEY, data TEXT NOT NULL)")
-            it.execSQL("CREATE TABLE cards (guid TEXT PRIMARY KEY, number TEXT NOT NULL)")
-            it.execSQL("INSERT INTO logins VALUES ('a', 'pw-alice')")
+            vaultSchema(it)
+            login(it, "pw-alice")
         }
         val out = ByteArrayOutputStream()
         ZipOutputStream(BackupCipher.encrypt(out, "secret".toCharArray(), Secure.Argon2)).use { zip ->
@@ -196,7 +229,7 @@ class DataTransferTest {
         assertFalse(File(dst, "files/engines/old-engine").exists())
         assertTrue(File(dst, "files/engines/current/ready").exists())
         assertEquals("current", File(dst, "files/engines/active").readText())
-        assertEquals("[1,2,3]", File(dst, "files/tabs.json").readText())
+        assertEquals(tabs, File(dst, "files/tabs.json").readText())
     }
 
     @Test
@@ -235,6 +268,62 @@ class DataTransferTest {
         assertThrows(java.io.IOException::class.java) { import(backup, "secret") }
         assertEquals("old", File(dst, "files/old.txt").readText())
         assertFalse(File(dst, "files/tabs.json").exists())
+    }
+
+    @Test
+    fun currentBackupWithoutItsKeysKeepsTheExistingProfile() {
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(BackupCipher.encrypt(out, "secret".toCharArray(), Secure.Argon2)).use { zip ->
+            zip.putNextEntry(ZipEntry("manifest.json"))
+            zip.write("""{"format":3,"package":"${context.packageName}"}""".toByteArray())
+            zip.closeEntry()
+        }
+        assertThrows(java.io.IOException::class.java) { import(out.toByteArray(), "secret") }
+        assertEquals("old", File(dst, "files/old.txt").readText())
+    }
+
+    @Test
+    fun corruptEncryptedSecretsAreDetectedBeforeReplacingTheProfile() {
+        val source = File(src, "databases/vault.db")
+        SQLiteDatabase.openDatabase(source.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            db.execSQL("UPDATE logins SET password = 'AAAA'")
+        }
+        assertThrows(java.io.IOException::class.java) { import(export("secret"), "secret") }
+        assertEquals("old", File(dst, "files/old.txt").readText())
+        assertFalse(File(dst, "databases/vault.db").exists())
+    }
+
+    @Test
+    fun databaseWithTheRightVersionButWrongSchemaIsRejected() {
+        val file = File(src, "databases/antite.db")
+        SQLiteDatabase.openOrCreateDatabase(file, null).use { it.version = dev.antite.browser.data.Db.VERSION }
+        assertThrows(java.io.IOException::class.java) { import(export("secret"), "secret") }
+        assertEquals("old", File(dst, "files/old.txt").readText())
+    }
+
+    @Test
+    fun protectedHistoryOpensAfterTransferToANewRing() {
+        val disk = Secure.disk(context)
+        fun history(root: File, ring: KeyRing, protection: HistoryKeys): HistoryStore {
+            val dir = File(root, "files/history")
+            val categories = CategoryKeys(disk, File(dir, "keys"), { ring.withKey(KeyRing.HISTORY, it) }, { Cipher256.XCHACHA })
+            return HistoryStore(disk, dir, categories::key, { Cipher256.XCHACHA }, protection)
+        }
+        val source = HistoryKeys(disk, File(src, "files/${HistoryKeys.DIRECTORY}"), Secure.Keystore)
+        val target = HistoryKeys(disk, File(dst, "files/${HistoryKeys.DIRECTORY}"), Secure.Keystore)
+        val url = "https://example.com/"
+        try {
+            val before = history(src, srcRing, source)
+            before.visit(null, url, "Test")
+            before.close()
+            import(export("secret"), "secret")
+            val after = history(dst, dstRing, target)
+            assertEquals(listOf(url), after.list(listOf(null), null, 10).map { it.url })
+            after.close()
+        } finally {
+            source.erase(HistoryStore.NONE)
+            target.erase(HistoryStore.NONE)
+        }
     }
 
     @Test

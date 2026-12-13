@@ -9,6 +9,16 @@ class ClosedTabs(private val files: CategoryFiles, private val now: () -> Long =
     companion object {
         private const val KIND = "closed"
         private const val KEEP = 50
+
+        internal fun decode(name: String, o: JSONObject): MutableList<Closed> {
+            val a = if (o.has("closed")) o.getJSONArray("closed") else JSONArray()
+            val category = CategoryId.parse(name.takeIf { it != HistoryStore.NONE })
+            return (0 until a.length()).map { i ->
+                val c = a.getJSONObject(i)
+                Closed(c.getLong("id"), c.getString("url"), c.optString("title").ifEmpty { null },
+                    if (c.has("state")) c.getString("state") else null, c.optLong("at"), category)
+            }.toMutableList()
+        }
     }
 
     class Closed(val id: Long, val url: String, val title: String?, val state: String?, val at: Long, val category: CategoryId?)
@@ -16,16 +26,19 @@ class ClosedTabs(private val files: CategoryFiles, private val now: () -> Long =
     private class Document(val items: MutableList<Closed>, val legacyImported: Boolean)
 
     private val documents = HashMap<String, Document>()
-    private var nextId = 0L
+    private val ids = StoredEntryIds(now)
 
     private fun document(name: String): Document? = documents[name] ?: files.read(name, KIND)?.let { o ->
-        val a = o.optJSONArray("closed") ?: JSONArray()
-        val category = CategoryId.parse(name.takeIf { it != HistoryStore.NONE })
-        val items = (0 until a.length()).map { i ->
-            val c = a.getJSONObject(i)
-            Closed(c.getLong("id"), c.getString("url"), c.optString("title").ifEmpty { null },
-                if (c.has("state")) c.getString("state") else null, c.optLong("at"), category)
-        }.toMutableList()
+        val items = decode(name, o)
+        val used = items.mapTo(HashSet()) { it.id }
+        val seen = HashSet<Long>()
+        items.replaceAll { row ->
+            if (seen.add(row.id)) row else {
+                val id = ids.next(used)
+                used += id
+                Closed(id, row.url, row.title, row.state, row.at, row.category)
+            }
+        }
         Document(items, o.optBoolean("legacyImported")).also { documents[name] = it }
     }
 
@@ -44,17 +57,11 @@ class ClosedTabs(private val files: CategoryFiles, private val now: () -> Long =
         })
     }
 
-    private fun id(): Long {
-        val t = now()
-        nextId = if (t > nextId) t else nextId + 1
-        return nextId
-    }
-
     @Synchronized
     fun add(category: CategoryId?, url: String, title: String?, state: String?) {
         val name = HistoryStore.nameOf(category)
         val l = list(name) ?: return
-        l.add(0, Closed(id(), url, title, state, now(), category))
+        l.add(0, Closed(ids.next(l.map { it.id }), url, title, state, now(), category))
         while (l.size > KEEP) l.removeAt(l.size - 1)
         write(name)
     }
@@ -81,12 +88,17 @@ class ClosedTabs(private val files: CategoryFiles, private val now: () -> Long =
     }
 
     @Synchronized
+    fun find(id: Long, category: CategoryId?): Closed? =
+        list(HistoryStore.nameOf(category))?.firstOrNull { it.id == id }
+
+    @Synchronized
     fun take(id: Long, category: CategoryId?): Closed? {
         val name = HistoryStore.nameOf(category)
-        val closed = list(name) ?: return null
-        val item = closed.firstOrNull { it.id == id } ?: return null
-        closed.remove(item)
-        write(name)
+        val current = document(name) ?: return null
+        val item = current.items.firstOrNull { it.id == id } ?: return null
+        val next = Document(current.items.toMutableList().apply { remove(item) }, current.legacyImported)
+        if (!write(name, next)) throw java.io.IOException("closed tabs category locked")
+        documents[name] = next
         return item
     }
 
@@ -120,7 +132,7 @@ class ClosedTabs(private val files: CategoryFiles, private val now: () -> Long =
                 item.url == url && item.title == title && item.state == row.extra && item.at == row.time
             }
             if (match >= 0) unmatched.removeAt(match)
-            else l.add(Closed(id(), url, title, row.extra, row.time, null))
+            else l.add(Closed(ids.next(l.map { it.id }), url, title, row.extra, row.time, null))
         }
         l.sortByDescending { it.at }
         while (l.size > KEEP) l.removeAt(l.size - 1)

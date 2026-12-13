@@ -40,6 +40,7 @@ import dev.antite.browser.service.MediaService
 import dev.antite.browser.ui.AntiteTheme
 import dev.antite.browser.ui.BrowserScreen
 import dev.antite.browser.ui.LocalBrowser
+import dev.antite.browser.ui.showTransferRecovery
 import dev.antite.browser.ui.paletteOf
 import kotlinx.coroutines.launch
 
@@ -96,6 +97,8 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
+        val app = application as AntiteApp
+        app.recoveryFailure?.let { return showTransferRecovery(app, it) }
         val engine = TabTiming.stage("engine") { Engines.create(this) }
         if (engine == null) {
             startActivity(Intent(this, EngineSetupActivity::class.java).putExtras(intent))
@@ -140,7 +143,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        browser.handleIntent(intent, false)
+        if (::browser.isInitialized) browser.handleIntent(intent, false) else setIntent(intent)
     }
 
     override fun onResume() {
@@ -183,13 +186,14 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         resumeAuthPending = false
         super.onPause()
+        if (!::browser.isInitialized) return
         browser.captureThumb(browser.current)
         browser.saveNow()
     }
 
     override fun onStop() {
         super.onStop()
-        browser.onStop()
+        if (::browser.isInitialized) browser.onStop()
     }
 
     override fun onDestroy() {
@@ -199,12 +203,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        pip.onUserLeaveHint()
+        if (::browser.isInitialized) pip.onUserLeaveHint()
     }
 
     override fun onPictureInPictureModeChanged(inPip: Boolean, config: Configuration) {
         super.onPictureInPictureModeChanged(inPip, config)
-        pip.onModeChanged(inPip, lifecycle.currentState == Lifecycle.State.CREATED)
+        if (::browser.isInitialized) pip.onModeChanged(inPip, lifecycle.currentState == Lifecycle.State.CREATED)
     }
 
     fun pickFiles(mimeTypes: List<String>, multiple: Boolean, source: UploadSource?, done: (List<Uri>?) -> Unit) {

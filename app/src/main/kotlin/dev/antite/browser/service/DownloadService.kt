@@ -5,7 +5,6 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -13,13 +12,11 @@ import android.net.Uri
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.provider.MediaStore
 import android.text.format.Formatter
 import android.util.Log
 import androidx.compose.runtime.mutableStateMapOf
 import dev.antite.browser.R
 import dev.antite.browser.data.CategoryId
-import dev.antite.browser.data.Db
 import dev.antite.browser.l10n.T
 import dev.antite.browser.lang.catching
 import java.io.InputStream
@@ -40,6 +37,7 @@ class DownloadService : Service() {
         val work: ((Task) -> Unit)? = null,
         val category: CategoryId? = null,
         val relativePath: String? = null,
+        val expectedLength: Long = total,
     ) {
         @Volatile
         var cancelled = false
@@ -86,6 +84,8 @@ class DownloadService : Service() {
 
         // Share of bytes received, -1 when the size is unknown; Compose state, written on the main thread.
         val progress = mutableStateMapOf<Long, Float>()
+        internal val indexFailures = mutableStateMapOf<Long, String>()
+        private val indexFailureOrder = ArrayDeque<Long>()
         var onFinished: (Long) -> Unit = {}
 
         private val nextJob = java.util.concurrent.atomic.AtomicLong(-1)
@@ -279,7 +279,7 @@ class DownloadService : Service() {
             val b = Notification.Builder(context, CHANNEL)
                 .setSmallIcon(if (status == DONE) android.R.drawable.stat_sys_download_done else android.R.drawable.stat_notify_error)
                 .setContentTitle(if (status == DONE) T.downloadStatusDone else T.downloadFailed)
-                .setContentText(t.name)
+                .setContentText(if (status == FAILED) DownloadOutput.message(t.error) else t.name)
                 .setAutoCancel(true)
             if (status == DONE && uri != null) {
                 val open = Intent(Intent.ACTION_VIEW).setDataAndType(uri, t.mime)
@@ -323,30 +323,15 @@ class DownloadService : Service() {
                 }
             }
             showProgress(t)
-            var error: Throwable? = null
-            var target: Uri? = null
-            val status = try {
-                if (!t.cancelled) {
-                    val work = t.work
-                    if (work != null) work(t) else target = copy(t)
-                }
-                if (t.cancelled) CANCELLED else DONE
-            } catch (e: Exception) {
-                if (!t.confidential && !t.cancelled) Log.w("Antite", "download failed: ${t.name}", e)
-                error = e
-                t.error = e
-                catching { t.body?.close() }
-                if (t.cancelled) CANCELLED else FAILED
-            }
-            val cr = context.contentResolver
-            if (t.work == null && t.target == null && target != null) {
-                if (status == DONE) cr.update(target, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
-                else cr.delete(target, null, null)
-            }
-            val uri = if (status == DONE) (target ?: t.target) else null
-            if (t.id >= 0) Db.get(context).finishDownload(t.id, uri?.toString(), status, t.done)
+            val (status, uri, error) = DownloadOutput(context).finish(t)
+            t.error = error
             main.post {
                 progress.remove(t.id)
+                if (t.id >= 0 && DownloadOutput.code(error) == DownloadOutput.Stage.INDEX.name) {
+                    indexFailures[t.id] = DownloadOutput.Stage.INDEX.name
+                    indexFailureOrder.addLast(t.id)
+                    if (indexFailureOrder.size > 1000) indexFailures.remove(indexFailureOrder.removeFirst())
+                }
                 t.onDone(status, error)
                 if (t.id >= 0) onFinished(t.id)
             }
@@ -354,34 +339,5 @@ class DownloadService : Service() {
             return status to uri
         }
 
-        private fun copy(t: Task): Uri {
-            val cr = context.contentResolver
-            val target = t.target ?: cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, t.name)
-                put(MediaStore.Downloads.MIME_TYPE, t.mime)
-                put(MediaStore.Downloads.IS_PENDING, 1)
-                t.relativePath?.let { put(MediaStore.Downloads.RELATIVE_PATH, it) }
-            }) ?: throw java.io.IOException("cannot create ${t.name}")
-            try {
-                t.body!!.use { input ->
-                    cr.openOutputStream(target)!!.use { out ->
-                        val buf = ByteArray(64 * 1024)
-                        var done = 0L
-                        while (!t.cancelled) {
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            out.write(buf, 0, n)
-                            done += n
-                            t.done = done
-                            t.tick()
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                if (t.target == null) cr.delete(target, null, null)
-                throw e
-            }
-            return target
-        }
     }
 }

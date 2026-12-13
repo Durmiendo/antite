@@ -4,10 +4,12 @@ import android.app.KeyguardManager
 import android.util.Log
 import androidx.lifecycle.lifecycleScope
 import dev.antite.browser.data.CategoryId
+import dev.antite.browser.data.HistoryStore
 import dev.antite.browser.data.TabCategory
 import dev.antite.browser.data.TabsPage
 import dev.antite.browser.data.fallbackTab
 import dev.antite.browser.l10n.T
+import dev.antite.browser.lang.catching
 import dev.antite.keys.KeyMode
 import kotlinx.coroutines.launch
 
@@ -222,4 +224,68 @@ fun Browser.lockChoices(c: TabCategory): List<LockChoice> {
         Triple(KeyMode.PASSWORD, T.categoryLockPassword, T.categoryLockPasswordSummary),
         Triple(KeyMode.BOTH, T.categoryLockBoth, if (secure) T.categoryLockBothSummary else T.authNeedScreenLock),
     ).map { (mode, title, summary) -> LockChoice(title, summary, mode == current) { setCategoryLock(c, mode) } }
+}
+
+internal suspend fun Browser.deleteCategory(c: TabCategory): Boolean {
+    if (categories.loadError != null) {
+        toast(categoryStorageError())
+        return false
+    }
+    if (!ring.unlocked || categoryLocked(c.id)) {
+        toast(T.tabsSaveFailed)
+        return false
+    }
+    if (!deletingCategories.add(c.id)) return false
+    val version = locks.categoryVersion(c.id)
+    try {
+        if (!saveCategoryTabs(c)) return false
+        catching {
+            db.io {
+                if (!ring.unlocked || !locks.categoryAccess(c.id, version)) throw java.io.IOException("category locked during removal")
+                ntp.release(c.id.value)
+            }
+        }.onFailure {
+            Log.w("Antite", "category pins not moved", it)
+            toast(T.ntpTilesSaveFailed)
+            return false
+        }
+        if (!saveCategoryTabs(c)) return false
+        categories.delete(c)
+        closedTabs.forget(c.id.value)
+        ntp.forget(c.id.value)
+        store.forget(c.id.value)
+        if (switcherPage == TabsPage.Of(c.id)) switcherPage = TabsPage.Unsorted
+        scheduleSave()
+        catching {
+            db.io {
+                eraseHistory(listOf(c.id))
+                categoryKeys.forget(c.id.value)
+            }
+        }.onFailure { error ->
+            Log.w("Antite", "removed category could not be cleaned up", error)
+            toast(T.libraryChangeFailed)
+        }
+        ntpRevision++
+        return true
+    } finally {
+        deletingCategories.remove(c.id)
+    }
+}
+
+private suspend fun Browser.saveCategoryTabs(c: TabCategory): Boolean {
+    while (true) {
+        val moving = tabs.filter { it.category == c.id }
+        if (moving.isEmpty()) return true
+        moving.forEach { it.category = null }
+        val saved = catching { saveNow(setOf(HistoryStore.NONE)).await() }.getOrElse {
+            Log.w("Antite", "category tabs not saved", it)
+            false
+        }
+        if (!saved) {
+            moving.filter { it in tabs && it.category == null }.forEach { it.category = c.id }
+            scheduleSave()
+            toast(T.tabsSaveFailed)
+            return false
+        }
+    }
 }

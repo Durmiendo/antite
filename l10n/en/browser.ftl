@@ -75,3 +75,6 @@ site-camera-and-mic = access to the camera and microphone
 popup-blocked = Pop-up blocked
 card-fill-auth = Fill in the card details
 page-crashed-again = The page crashed again. Reload it to try once more
+ntp-tiles-unreadable = Could not read the pinned tiles in this category. Their data was kept for recovery.
+ntp-tiles-save-failed = Could not save the pinned tiles.
+clear-data-history-incomplete = Some tab history could not be cleared. Unlock any locked categories and try again.

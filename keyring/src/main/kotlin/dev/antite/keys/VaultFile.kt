@@ -115,9 +115,12 @@ object VaultFile {
     // The length of the content of a complete file of this size.
     fun plainLength(fileLength: Long, cipher: Cipher256): Long {
         val tag = cipher.overhead
+        if (fileLength < HEADER + tag) throw IOException("vault file too short")
         val body = fileLength - HEADER
-        if (body < tag) throw IOException("vault file too short")
-        val chunks = (body + CHUNK + tag - 1) / (CHUNK + tag)
+        val block = CHUNK + tag
+        val tail = body % block
+        if (body > block && tail in 1..tag.toLong()) throw IOException("invalid vault file length")
+        val chunks = 1 + (body - 1) / block
         return body - chunks * tag
     }
 
@@ -141,7 +144,7 @@ object VaultFile {
                 raf.readFully(0, h)
                 cipher = head(h).cipher
                 length = plainLength(raf.length, cipher)
-                chunks = maxOf(1, (length + CHUNK - 1) / CHUNK)
+                chunks = if (length == 0L) 1 else 1 + (length - 1) / CHUNK
             } catch (e: Exception) {
                 close()
                 throw e
@@ -155,6 +158,7 @@ object VaultFile {
             if (size < cipher.overhead) throw IOException("vault file is damaged at chunk $index")
             val data = ByteArray(size)
             raf.readFully(HEADER + index * (CHUNK + cipher.overhead), data)
+            cached = -1
             plain.fill(0)
             plain = try {
                 Ciphers.open(cipher, key, nonce(index), aad(index, last), data, 0, size)
@@ -167,14 +171,22 @@ object VaultFile {
         // Up to len bytes from the position; -1 at the end.
         @Synchronized
         fun read(position: Long, b: ByteArray, off: Int, len: Int): Int {
-            if (position >= length) return -1
             if (len == 0) return 0
+            if (position >= length) {
+                if (length == 0L) load(0)
+                return -1
+            }
             val index = position / CHUNK
             load(index)
             val at = (position - index * CHUNK).toInt()
             val n = minOf(len, plain.size - at)
             System.arraycopy(plain, at, b, off, n)
             return n
+        }
+
+        @Synchronized
+        fun verify() {
+            for (index in 0 until chunks) load(index)
         }
 
         fun stream(): InputStream = object : InputStream() {

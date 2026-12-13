@@ -4,7 +4,6 @@ import android.util.Base64
 import dev.antite.engine.AndroidPermissionRequest
 import dev.antite.engine.ContentPermissionRequest
 import dev.antite.engine.ContextInfo
-import dev.antite.engine.DownloadRequest
 import dev.antite.engine.EngineTab
 import dev.antite.engine.LoadError
 import dev.antite.engine.MediaController
@@ -262,11 +261,7 @@ internal class GeckoTab(
 
             override fun onExternalResponse(s: GeckoSession, response: WebResponse) {
                 val body = response.body ?: return
-                callbacks.onDownload(
-                    DownloadRequest(response.uri, header(response, "content-disposition"),
-                        header(response, "content-type"), body,
-                        header(response, "content-length")?.trim()?.toLongOrNull() ?: -1),
-                )
+                callbacks.onDownload(responseDownload(response.uri, body) { header(response, it) })
             }
 
             override fun onCrash(s: GeckoSession) = callbacks.onCrash()

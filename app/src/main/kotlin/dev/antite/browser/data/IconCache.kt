@@ -57,7 +57,8 @@ class IconCache(context: Context, private val engine: Engine, private val files:
         version.intValue++
     }
 
-    private fun indexOf(name: String): JSONObject? = index[name] ?: files.read(name, KIND)?.also { index[name] = it }
+    private fun indexOf(name: String): JSONObject? = index[name] ?: catching { files.read(name, KIND) }
+        .onFailure { android.util.Log.w("Antite", "site icon index unavailable for $name", it) }.getOrNull()?.also { index[name] = it }
 
     private fun entry(name: String, host: String): JSONObject? = indexOf(name)?.optJSONObject(host)
 
