@@ -19,13 +19,13 @@ import dev.antite.browser.service.Downloads
 import dev.antite.keys.Cipher256
 import dev.antite.keys.Disk
 import dev.antite.keys.KeyRing
+import dev.antite.operations.ImportResult
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import java.io.File
-import java.io.InputStream
 import java.io.OutputStream
 
 // Files taken out of the downloads list, downloaded straight into it or added from other apps: the file lives in the
@@ -216,9 +216,19 @@ class MediaVault(
         }
     }
 
-    private fun store(input: InputStream, item: Item) {
+    private fun store(uri: Uri, item: Item, delete: Boolean): ImportResult {
+        val resolver = context.contentResolver
+        val size = {
+            catching {
+                resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else null
+                }
+            }.getOrNull()
+        }
         try {
-            core.store(input, core.begin(item))
+            return core.store(item, size, if (delete) ({ deleteFile(uri) }) else null) {
+                resolver.openInputStream(uri) ?: throw java.io.FileNotFoundException()
+            }
         } finally {
             show()
         }
@@ -226,19 +236,19 @@ class MediaVault(
 
     // A download entry moves in: the file is copied and indexed, only then the original (if asked) goes away
     // together with its downloads row.
-    fun add(e: Entry, deleteOriginal: Boolean, done: (Boolean) -> Unit) {
-        val uri = e.url ?: return done(false)
+    fun add(e: Entry, deleteOriginal: Boolean, done: (ImportResult?) -> Unit) {
+        val uri = e.url ?: return done(null)
         val mime = Downloads.mime(e).takeIf { it != "*/*" } ?: "application/octet-stream"
-        if (!opened) return done(false)
-        val item = Item(core.newFileId(), sanitize(e.title ?: "file"), mime, 0, System.currentTimeMillis(), Downloads.source(e))
+        if (!opened) return done(null)
+        val item = Item(core.newFileId(), sanitize(e.title ?: "file"), mime, Downloads.size(e), System.currentTimeMillis(), Downloads.source(e))
         io.launch {
-            val ok = catching { store(context.contentResolver.openInputStream(Uri.parse(uri))!!, item) }
-                .onFailure { Log.w("Antite", "vault add failed", it) }.isSuccess
-            if (ok && deleteOriginal && deleteFile(Uri.parse(uri))) {
+            val result = catching { store(Uri.parse(uri), item, deleteOriginal) }
+                .onFailure { Log.w("Antite", "vault add failed", it) }.getOrNull()
+            if (result?.moved == true) {
                 // The row stays while its file does, so the downloads list keeps showing what is on the device.
                 catching { Db.get(context).io { deleteDownload(e.id) } }.onFailure { Log.w("Antite", "download row not removed", it) }
             }
-            main.post { done(ok) }
+            main.post { done(result) }
             refresh()
         }
     }
@@ -256,14 +266,11 @@ class MediaVault(
                         if (c.moveToFirst()) c.getString(0) else null
                     }
                 }.getOrNull() ?: uri.lastPathSegment ?: "file"
-                val item = Item(core.newFileId(), sanitize(name), cr.getType(uri) ?: "application/octet-stream", 0,
+                val item = Item(core.newFileId(), sanitize(name), catching { cr.getType(uri) }.getOrNull() ?: "application/octet-stream", 0,
                     System.currentTimeMillis(), "", folder?.takeIf { id -> folders.any { it.id == id } })
-                val ok = catching { store(cr.openInputStream(uri)!!, item) }
+                val ok = catching { store(uri, item, deleteOriginals) }
                     .onFailure { Log.w("Antite", "vault import failed", it) }.isSuccess
-                if (ok) {
-                    added++
-                    if (deleteOriginals) deleteFile(uri)
-                }
+                if (ok) added++
             }
             main.post { done(added, uris.size - added) }
             refresh()

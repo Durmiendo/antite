@@ -1,0 +1,11 @@
+[package]
+name = "antite-tabs"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+redb = "=5.0.1"

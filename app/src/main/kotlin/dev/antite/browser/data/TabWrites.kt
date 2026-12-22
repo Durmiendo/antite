@@ -7,7 +7,10 @@ import dev.antite.keys.Disk
 import dev.antite.keys.SealedFile
 import dev.antite.keys.deleteDurably
 import dev.antite.keys.renameDurably
+import dev.antite.keys.readAll
 import dev.antite.keys.replace
+import dev.antite.operations.Stages
+import dev.antite.operations.saveTabs
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -19,6 +22,8 @@ internal class TabWrites(
     private val keyOrNull: (String) -> CoreKey?,
     private val cipher: () -> Cipher256,
     private val warn: (String, Throwable?) -> Unit,
+    private val boxes: TabBoxes? = null,
+    private val stages: () -> Stages = { Stages() },
 ) {
     class Snapshot(val name: String, val ids: Set<TabId>, val rows: List<JSONObject>)
 
@@ -31,7 +36,7 @@ internal class TabWrites(
     fun retain(snapshots: List<Snapshot>, selected: TabId?) {
         for (snapshot in if (released.isEmpty()) snapshots else redirect(snapshots, released)) {
             val key = keyOrNull(snapshot.name) ?: continue
-            unsaved[snapshot.name] = Ciphers.box(cipher(), key, encode(snapshot, selected), aad(snapshot.name))
+            unsaved[snapshot.name] = seal(snapshot, key, selected)
         }
     }
 
@@ -44,20 +49,35 @@ internal class TabWrites(
 
     @Synchronized
     fun <T> read(block: () -> T): T? {
+        val plan = stages()
         try {
-            recover()
+            plan.step("RecoverTabs") { recover() }
         } catch (e: IOException) {
             warn("interrupted tab save could not be recovered", e)
             return null
         }
-        return block()
+        return plan.step("ReadTabs", block)
     }
 
     fun remember(name: String, ids: Set<TabId>) {
         stored[name] = ids
     }
 
+    fun absent(name: String): Boolean = try {
+        boxes?.read(name) == null
+    } catch (e: IOException) {
+        warn("cannot check tab database", e)
+        false
+    }
+
+    fun publishBox(name: String, box: ByteArray) {
+        disk.mkdirs(dir)
+        if (boxes == null) disk.replace(file(name), box)
+        else boxes.write(mapOf(name to SealedTabs.fromBox(box)))
+    }
+
     fun forget(name: String) {
+        boxes?.remove(name)
         released.remove(name)
         stored.remove(name)
         unsaved.remove(name)
@@ -69,7 +89,8 @@ internal class TabWrites(
         removal: TabStore.Removal? = null, cleanup: (Snapshot) -> Unit,
     ): Boolean {
         try {
-            recover()
+            val plan = stages()
+            plan.step("RecoverTabs") { recover() }
             val moving = if (removal == null) released else released + removal.name
             val snapshots = if (moving.isEmpty()) jobs else redirect(jobs, moving)
             val destinations = if (moving.isEmpty()) targets else targets.mapValues { (_, n) -> if (n in moving) HistoryStore.NONE else n }
@@ -78,15 +99,47 @@ internal class TabWrites(
             val moves = stored.flatMap { (source, ids) -> ids.mapNotNull { id ->
                 destinations[id]?.takeIf { it != source }?.let { source to it }
             } }
+            if (boxes != null && destinations.values.any { it !in keys }) {
+                throw IOException("tab destination unavailable")
+            }
+            if (moves.any { (source, target) -> source !in keys || target !in keys }) {
+                throw IOException("tab category key unavailable during move")
+            }
+            if (boxes != null && removal == null) {
+                val writable = snapshots.filter { it.name in keys }
+                saveTabs(plan,
+                    prepare = { writable },
+                    stage = { rows -> rows.associate { row ->
+                        row.name to SealedTabs.fromBox(seal(row, keys.getValue(row.name), selected))
+                    } },
+                    publish = { batch ->
+                        boxes.write(batch)
+                        for (row in writable) {
+                            unsaved.remove(row.name)
+                            remember(row.name, row.ids)
+                        }
+                        writable
+                    },
+                    cleanup = { it.forEach(cleanup) },
+                )
+                return true
+            }
             if (moves.isEmpty() && removal == null) {
                 var saved = true
                 for (snapshot in snapshots) {
                     val key = keys[snapshot.name] ?: continue
                     try {
-                        write(snapshot, key, selected, file(snapshot.name))
-                        unsaved.remove(snapshot.name)
-                        remember(snapshot.name, snapshot.ids)
-                        cleanup(snapshot)
+                        saveTabs(plan,
+                            prepare = { snapshot },
+                            stage = { seal(it, key, selected) },
+                            publish = { boxed ->
+                                publishBox(snapshot.name, boxed)
+                                unsaved.remove(snapshot.name)
+                                remember(snapshot.name, snapshot.ids)
+                                snapshot
+                            },
+                            cleanup = cleanup,
+                        )
                     } catch (e: IOException) {
                         warn("tabs of ${snapshot.name} not written", e)
                         saved = false
@@ -94,31 +147,38 @@ internal class TabWrites(
                 }
                 return saved
             }
-            if (moves.any { (source, target) -> source !in keys || target !in keys }) throw IOException("tab category key unavailable during move")
-            val writable = snapshots.filter { it.name in keys }
-            prepared = writable
-            for (snapshot in writable) write(snapshot, keys.getValue(snapshot.name), selected, staged(snapshot.name))
             fun publish(pins: Map<String, JSONObject>) {
                 for ((name, json) in pins) {
                     val file = SealedFile(disk, File(dir, name + PINS), "ntp/$name".toByteArray())
                     file.write(keys.getValue(name), cipher(), json.toString().toByteArray())
                 }
                 if (removal != null && !removal.allowed()) throw IOException("category locked during removal")
-                disk.replace(File(dir, COMMIT), byteArrayOf(1))
+                disk.replace(File(dir, COMMIT), byteArrayOf(if (boxes == null) 1 else 2))
                 if (removal != null) released += removal.name
                 recover()
             }
-            if (removal == null) publish(emptyMap()) else {
-                removal.pins.release(removal.name, ::publish)
-            }
-            writable.forEach { snapshot ->
-                try {
-                    cleanup(snapshot)
-                } catch (e: IOException) {
-                    if (removal == null) throw e
-                    warn("obsolete thumbnails not removed", e)
-                }
-            }
+            saveTabs(plan,
+                prepare = { snapshots.filter { it.name in keys } },
+                stage = { writable ->
+                    prepared = writable
+                    for (snapshot in writable) write(snapshot, keys.getValue(snapshot.name), selected, staged(snapshot.name))
+                    writable
+                },
+                publish = { writable ->
+                    if (removal == null) publish(emptyMap()) else removal.pins.release(removal.name, ::publish)
+                    writable
+                },
+                cleanup = { writable ->
+                    for (snapshot in writable) {
+                        try {
+                            cleanup(snapshot)
+                        } catch (e: IOException) {
+                            if (removal == null) throw e
+                            warn("obsolete thumbnails not removed", e)
+                        }
+                    }
+                },
+            )
             return true
         } catch (e: IOException) {
             warn("tab changes could not be saved", e)
@@ -149,19 +209,28 @@ internal class TabWrites(
         return json.toString().toByteArray()
     }
 
+    private fun seal(snapshot: Snapshot, key: CoreKey, selected: TabId?): ByteArray {
+        val plain = encode(snapshot, selected)
+        return try {
+            Ciphers.box(cipher(), key, plain, aad(snapshot.name))
+        } finally {
+            plain.fill(0)
+        }
+    }
+
     private fun write(snapshot: Snapshot, key: CoreKey, selected: TabId?, path: File) {
         disk.mkdirs(dir)
-        SealedFile(disk, path, aad(snapshot.name)).write(key, cipher(), encode(snapshot, selected))
+        disk.replace(path, seal(snapshot, key, selected))
     }
 
     private fun recover() {
         if (recovered && prepared == null) return
         val commit = disk.exists(File(dir, COMMIT))
+        recoverFiles(disk, dir, commit, boxes)
         if (commit) prepared?.forEach {
             unsaved.remove(it.name)
             remember(it.name, it.ids)
         }
-        recoverFiles(disk, dir, commit)
         prepared = null
         recovered = true
     }
@@ -174,11 +243,28 @@ internal class TabWrites(
         fun pendingPins(disk: Disk, dir: File, name: String) =
             disk.exists(File(dir, name + PINS)) && disk.exists(File(dir, COMMIT))
 
-        fun recoverFiles(disk: Disk, dir: File, commit: Boolean = disk.exists(File(dir, COMMIT))) {
+        fun recoverFiles(disk: Disk, dir: File, commit: Boolean = disk.exists(File(dir, COMMIT)), boxes: TabBoxes? = null) {
             if (!disk.exists(dir)) return
-            for (path in disk.list(dir)) {
+            val files = disk.list(dir)
+            val staged = files.filter { it.name.endsWith(STAGED) }
+            val inDatabase = commit && when (disk.readAll(File(dir, COMMIT)).singleOrNull()?.toInt()) {
+                1 -> false
+                2 -> boxes != null
+                else -> throw IOException("invalid tab commit marker")
+            }
+            if (inDatabase) {
+                val batch = staged.associate {
+                    val name = it.name.removeSuffix(STAGED)
+                    val value = disk.readAll(it)
+                    if (CategoryId.parse(name) == null || value.size < 41) throw IOException("invalid staged snapshot")
+                    name to SealedTabs.fromBox(value)
+                }
+                checkNotNull(boxes).write(batch)
+            }
+            for (path in files) {
                 when {
                     path.name.endsWith("$STAGED.tmp") || path.name.endsWith("$PINS.tmp") -> disk.deleteDurably(path)
+                    inDatabase && path.name.endsWith(STAGED) -> disk.deleteDurably(path)
                     path.name.endsWith(STAGED) || path.name.endsWith(PINS) -> {
                         if (commit) disk.renameDurably(path, File(dir, path.name.removeSuffix(".next")))
                         else disk.deleteDurably(path)

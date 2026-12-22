@@ -16,4 +16,5 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = 'Antite'
-include ':app', ':engine-api', ':engine-gecko', ':keyring', ':archcheck'
+include ':app', ':engine-api', ':engine-gecko', ':keyring', ':archcheck', ':operations'
+include ':browser-core'

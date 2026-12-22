@@ -41,7 +41,16 @@ class ArchTest {
 
     private fun breaches(): Map<String, Int?> {
         val out = HashMap<String, Int?>()
-        val kotlin = sources("app/src/main", "keyring/src/main", "engine-api/src/main", "engine-gecko/src/main")
+        val core = sources("browser-core/src/commonMain")
+        for (s in core) {
+            for (i in s.imports) {
+                if (i == "kotlin.jvm.JvmInline") continue
+                if (i.startsWith("kotlin.") && !i.startsWith("kotlin.jvm.")) continue
+                if (i.startsWith("dev.antite.")) continue
+                out["platform-import ${s.path} $i"] = null
+            }
+        }
+        val kotlin = core + sources("app/src/main", "keyring/src/main", "engine-api/src/main", "engine-gecko/src/main")
         for (s in kotlin + sources("keycore/src", ext = "c")) if (s.lines > maxLines) out["size ${s.path}"] = s.lines
         for (s in kotlin) {
             if (under(s, logicDirs)) s.imports.filter { i -> uiImports.any { i.startsWith(it) } }.forEach { out["logic-ui ${s.path} $it"] = null }

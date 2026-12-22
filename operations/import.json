@@ -1,0 +1,6 @@
+{
+  "Prepare": ["inspect"],
+  "Execute": ["copy", "sync", "verify"],
+  "Commit": ["publish"],
+  "Finalize": ["finish"]
+}

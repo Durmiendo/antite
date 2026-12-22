@@ -1,5 +1,6 @@
 {
   global:
+    Java_dev_antite_browser_data_RedbBridge_call;
     Java_dev_antite_keys_KeyCore_*;
     Java_dev_antite_keys_KeyCoreFaults_*;
   local:

@@ -68,12 +68,15 @@ class VaultAccess(private val b: Browser) {
         Auth.require(b.activity, T.vaultUnlockReason, { locks.vaultUnlocked = true; then() }, cancelled, reuseRecent = false)
     }
 
-    // A finished download moves in: the file is copied into the app's private folder, the original is dropped.
     fun add(e: Entry) {
         if (!Downloads.done(e)) return
-        b.mediaVault.add(e, b.prefs.bool("vaultDeleteOriginal", true)) { ok ->
+        b.mediaVault.add(e, b.prefs.bool("vaultDeleteOriginal", true)) { result ->
             b.downloads.revision.intValue++
-            b.toast(if (ok) T.vaultMovedIn else T.vaultMoveFailed)
+            b.toast(when {
+                result == null -> T.vaultMoveFailed
+                result.moved -> T.vaultMovedIn
+                else -> T.vaultAdded(count = 1)
+            })
         }
     }
 

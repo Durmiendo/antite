@@ -210,7 +210,7 @@ class Prefs(val sp: SharedPreferences, private val systemDark: () -> Boolean) {
             doubleTapZoom = bool("doubleTapZoom", true),
             globalPrivacyControl = bool("gpc", true),
             doNotTrack = bool("dnt", false),
-            httpsOnly = bool("httpsOnly", false),
+            httpsOnly = bool(ReviewToggle.Https.key, ReviewToggle.Https.default),
             tracking = tracking,
             cookies = Options.cookies[index("cookies", Options.cookies, 0)].value,
             stripTrackingParams = bool("strip", true),

@@ -1,0 +1,26 @@
+set(TABS_DIR "${CMAKE_CURRENT_LIST_DIR}")
+set(TABS_OUT "${CMAKE_CURRENT_BINARY_DIR}/tabs-rust")
+if(ANDROID_ABI STREQUAL "arm64-v8a")
+    set(TABS_TRIPLE aarch64-linux-android)
+elseif(ANDROID_ABI STREQUAL "armeabi-v7a")
+    set(TABS_TRIPLE armv7-linux-androideabi)
+elseif(ANDROID_ABI STREQUAL "x86_64")
+    set(TABS_TRIPLE x86_64-linux-android)
+elseif(NOT ANDROID)
+    set(TABS_TRIPLE x86_64-unknown-linux-gnu)
+else()
+    message(FATAL_ERROR "Unsupported ABI for tab storage")
+endif()
+set(TABS_LIB "${TABS_OUT}/${TABS_TRIPLE}/release/libantite_tabs.a")
+add_custom_command(OUTPUT "${TABS_LIB}"
+    COMMAND cargo build --locked --release --target "${TABS_TRIPLE}" --target-dir "${TABS_OUT}"
+    WORKING_DIRECTORY "${TABS_DIR}"
+    DEPENDS "${TABS_DIR}/Cargo.toml" "${TABS_DIR}/Cargo.lock" "${TABS_DIR}/src/lib.rs"
+    VERBATIM)
+add_custom_target(tabs_rust DEPENDS "${TABS_LIB}")
+add_dependencies(keycore tabs_rust)
+target_sources(keycore PRIVATE "${TABS_DIR}/jni.c")
+target_link_libraries(keycore PRIVATE "${TABS_LIB}" ${CMAKE_DL_LIBS} m)
+if(ANDROID)
+    target_link_libraries(keycore PRIVATE log)
+endif()

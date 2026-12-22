@@ -1,0 +1,42 @@
+plugins {
+    id 'org.jetbrains.kotlin.multiplatform'
+}
+
+def nativeDir = layout.buildDirectory.dir("tabs-rust")
+def buildTabs = tasks.register("buildLinuxTabs", Exec) {
+    inputs.files("redb/Cargo.lock", "redb/Cargo.toml", "redb/src/lib.rs")
+    outputs.file(nativeDir.map { it.file("release/libantite_tabs.a") })
+    workingDir file("redb")
+    commandLine "cargo", "build", "--release", "--locked", "--target-dir", nativeDir.get().asFile
+}
+
+kotlin {
+    jvm {
+        compilerOptions {
+            jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+        }
+    }
+    linuxX64 {
+        compilations.main.cinterops {
+            tabs {
+                includeDirs project.file("redb")
+                extraOpts "-libraryPath", nativeDir.get().dir("release").asFile.absolutePath
+            }
+        }
+    }
+    sourceSets {
+        commonTest.dependencies {
+            implementation kotlin('test')
+        }
+    }
+}
+
+tasks.named("cinteropTabsLinuxX64") {
+    dependsOn buildTabs
+    inputs.files(buildTabs)
+    inputs.file("redb/tabs.h")
+}
+
+tasks.named("linuxX64Test") {
+    environment "ANTITE_TEST_DIR", temporaryDir.absolutePath
+}

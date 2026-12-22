@@ -16,7 +16,6 @@ import dev.antite.keys.readAll
 import org.json.JSONArray
 import java.io.File
 import java.io.IOException
-import java.io.InputStream
 import java.io.OutputStream
 import java.net.URLConnection
 
@@ -34,6 +33,11 @@ class VaultCore(
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     companion object {
+        internal fun previewFile(dir: File, item: Item) = File(dir, "${item.id}.preview")
+
+        internal fun preview(disk: Disk, dir: File, item: Item) =
+            SealedFile(disk, previewFile(dir, item), "preview/${item.id}".encodeToByteArray())
+
         private const val QUIET_MS = 10 * 60_000L
     }
 
@@ -54,10 +58,12 @@ class VaultCore(
     private val downloads = VaultDownloads(disk, dir)
     var failedDownloads = 0
         private set
+    internal val deletingSources = mutableSetOf<VaultFileId>()
+    private var generation = 0L
     private var nextId = 1L
     // An index that could not be read is never written over: the files it lists would be lost for good.
     var unreadable = false
-        private set
+        internal set
 
     init {
         disk.mkdirs(dir)
@@ -96,6 +102,7 @@ class VaultCore(
     // Forgets the index and the boxes of the file keys; used when the key ring locks.
     @Synchronized
     fun close() {
+        generation++
         synchronized(fileKeys) {
             fileKeys.keys.retainAll(downloads.active)
         }
@@ -132,6 +139,7 @@ class VaultCore(
 
 
     // Under the ring's hold on the key: leaving the app cannot wipe it while the index is sealed with it.
+    @Synchronized
     fun save() = ring.withKey(KeyRing.VAULT) { save(it) }
 
     val contents get() = VaultIndex.Contents(items, folders)
@@ -148,6 +156,7 @@ class VaultCore(
                      force: Boolean = false, next: VaultIndex.Contents = contents, pending: List<Item> = downloads.pending) {
         if (!opened && !force) throw KeyRing.LockedException()
         if (unreadable) throw IOException("the vault index could not be read")
+        if (deletingSources.any { id -> next.items.none { it.id == id } }) throw IOException("source deletion in progress")
         val plain = VaultIndex.encode(next.items, next.folders, boxes, pending)
         try {
             SealedFile(disk, index, VaultIndex.associatedData).write(dataKey, cipher(), plain)
@@ -159,9 +168,13 @@ class VaultCore(
 
     // A file's key goes away with a new data key: the index that held it can never be opened again. The boxes of the
     // keys that stay are made again under the new data key and written with it in one index.
+    @Synchronized
     fun saveRotated() = saveRotated(contents, emptySet())
 
     private fun saveRotated(next: VaultIndex.Contents, removed: Set<VaultFileId>) {
+        if (deletingSources.any { id -> id in removed || next.items.none { it.id == id } }) {
+            throw IOException("source deletion in progress")
+        }
         var moved: Map<VaultFileId, ByteArray>? = null
         ring.rotate(KeyRing.VAULT) { old, fresh ->
             val boxes = synchronized(fileKeys) { HashMap(fileKeys) }.filterKeys { it !in removed }.mapValues { (id, box) ->
@@ -189,10 +202,6 @@ class VaultCore(
 
     internal fun oldFile(item: Item) = File(dir, item.id.toString())
 
-    private fun previewFile(item: Item) = File(dir, "${item.id}.preview")
-
-    private fun preview(item: Item) = SealedFile(disk, previewFile(item), "preview/${item.id}".encodeToByteArray())
-
     fun needsWork(item: Item): Boolean {
         if (disk.exists(oldFile(item))) return true
         val f = file(item)
@@ -215,11 +224,11 @@ class VaultCore(
 
     // A small preview, encrypted with the file's own key next to it, so the grid does not decrypt whole files.
     fun thumb(item: Item): ByteArray? = catching {
-        if (disk.exists(previewFile(item))) keyOf(item).use { preview(item).read(it) } else null
+        if (disk.exists(previewFile(dir, item))) keyOf(item).use { preview(disk, dir, item).read(it) } else null
     }.getOrNull()
 
     fun saveThumb(item: Item, jpeg: ByteArray) {
-        keyOf(item).use { preview(item).write(it, cipher(), jpeg) }
+        keyOf(item).use { preview(disk, dir, item).write(it, cipher(), jpeg) }
     }
 
     // A new key for the file, boxed into the index map; the caller closes the key.
@@ -238,9 +247,6 @@ class VaultCore(
     private fun forgetKey(id: VaultFileId) {
         synchronized(fileKeys) { fileKeys.remove(id) }
     }
-
-    // An entry for a file about to be written, with its key.
-    fun begin(item: Item): Item = item.also { newKey(it).close() }
 
     // A download straight into the vault: the entry is made up front, its file is written by the download and the
     // entry joins the index only once the file is complete.
@@ -261,7 +267,12 @@ class VaultCore(
     }
 
     // The file is on the disk when the stream is closed.
-    fun output(item: Item): OutputStream = VaultFile.writer(disk.output(file(item), sync = true), cipher(), keyOf(item))
+    fun output(item: Item): OutputStream {
+        val algorithm = cipher()
+        val key = keyOf(item)
+        val out = try { disk.output(file(item), sync = true) } catch (e: Throwable) { key.use { throw e } }
+        return VaultFile.writer(out, algorithm, key)
+    }
 
     @Synchronized
     fun discard(item: Item) {
@@ -326,7 +337,7 @@ class VaultCore(
         saveContents(next)
         forgetKey(item.id)
         erase(file(item))
-        erase(previewFile(item))
+        erase(previewFile(dir, item))
         erase(File(dir, "${item.id}.thumb"))
     }
 
@@ -344,23 +355,17 @@ class VaultCore(
         }
     }
 
-    // A file from elsewhere joins the vault: written and on the disk, then indexed. On failure nothing of it stays.
-    fun store(input: InputStream, item: Item): Item {
-        val stored = catching {
-            input.use { src -> output(item).use { src.copyTo(it) } }
-            disk.syncFolder(dir)
-            val size = verifiedSize(item)
-            if (size <= 0) throw IOException("empty file")
-            item.copy(size = size)
-        }.onFailure { drop(item) }.getOrThrow()
-        saveContents(contents.copy(items = items + stored))
-        return stored
+    @Synchronized
+    internal fun importGeneration(): Long {
+        if (!opened || unreadable) throw IOException("vault unavailable")
+        return generation
     }
 
-    private fun drop(item: Item) {
-        items = items.filter { it.id != item.id }
+    @Synchronized
+    internal fun abandonImport(item: Item, version: Long) {
+        if (generation != version || items.any { it.id == item.id }) return
         forgetKey(item.id)
-        catching { erase(file(item)) }.onFailure { warn("vault file ${item.id} not erased", it) }
+        erase(file(item))
     }
 
     // The private copy goes with the entry: nothing hidden stays behind after a restore or a delete. The index is
@@ -381,7 +386,7 @@ class VaultCore(
         folders = kept.folders
         for (item in gone) {
             erase(file(item))
-            erase(previewFile(item))
+            erase(previewFile(dir, item))
             erase(File(dir, "${item.id}.thumb"))
             erase(oldFile(item))
         }

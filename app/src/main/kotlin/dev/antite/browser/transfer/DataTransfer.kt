@@ -2,6 +2,7 @@ package dev.antite.browser.transfer
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import dev.antite.browser.data.TabBoxes
 import dev.antite.browser.data.SecretBox
 import dev.antite.browser.data.Secure
 import dev.antite.browser.data.Vault
@@ -38,6 +39,7 @@ object DataTransfer {
     private val HISTORY_ENTRY = Regex("files/" + HistoryKeys.DIRECTORY + "/([A-Za-z0-9_-]+)/(current|[0-9a-f-]{36}\\.(key|log))")
     private const val RAW_KEYS = 1
     private const val MANIFEST = "manifest.json"
+    private const val TAB_DB = "files/tabs/" + TabBoxes.FILE
     private const val VAULT = "databases/vault.db"
     // The data keys travel in the open inside the encrypted backup; this device wraps them on import.
     private const val KEYRING = "keyring/"
@@ -71,8 +73,14 @@ object DataTransfer {
         val snapshot = active.flatMap { (name, generation) ->
             listOf(history.pointer(name), generation.box, generation.log)
         }.toSet()
+        val tabBoxes = TabBoxes(disk, File(root, "files/tabs")).export()
         val files = collect(disk, root).filter { (rel, file) ->
             when {
+                rel.startsWith(TAB_DB) -> false
+                rel == "files/tabs/${file.nameWithoutExtension}.tabs" -> {
+                    if (file.nameWithoutExtension !in tabBoxes) throw IOException("tab snapshot changed during backup")
+                    false
+                }
                 isEngine(rel) || rel == "files/tabs/last.tab" || rel == "files/tabs/last-category" -> false
                 rel.startsWith(PROTECTED_HISTORY) -> file in snapshot
                 rel.startsWith("files/history/") && rel.endsWith(".log") -> file.nameWithoutExtension !in active
@@ -81,7 +89,7 @@ object DataTransfer {
             }
         }
         if (!snapshot.all { disk.exists(it) }) throw IOException("history snapshot incomplete")
-        val total = files.sumOf { (_, f) -> if (disk.isDirectory(f)) 0L else disk.length(f) }
+        val total = tabBoxes.values.sumOf { it.size.toLong() } + files.sumOf { (_, f) -> if (disk.isDirectory(f)) 0L else disk.length(f) }
         var done = 0L
         val sealed = BackupCipher.encrypt(out, password, Secure.Argon2, Secure.cipher(context), BackupNotes.text(context).toByteArray())
         ZipOutputStream(sealed).use { zip ->
@@ -111,6 +119,13 @@ object DataTransfer {
                     }
                 }
                 zip.closeEntry()
+            }
+            for ((name, bytes) in tabBoxes) {
+                zip.putNextEntry(ZipEntry("files/tabs/$name.tabs"))
+                zip.write(bytes)
+                zip.closeEntry()
+                done += bytes.size
+                progress(Progress(done, total))
             }
             // Only boxes of the keys leave the core, sealed under the backup's own key; never a file of their own.
             for (d in KeyRing.DOMAINS) {
@@ -149,6 +164,7 @@ object DataTransfer {
                     val target = File(stage, e.name).canonicalFile
                     val relative = if (e.isDirectory) e.name.removeSuffix("/") else e.name
                     if (target.path != base.path + File.separator + relative || target == base) throw IOException("bad entry ${e.name}")
+                    if (relative.startsWith(TAB_DB)) throw IOException("unexpected raw tab database")
                     if (!seen.add(relative)) throw IOException(T.transferDuplicateEntry)
                     if (e.name.startsWith(KEYRING)) {
                         val d = KeyDomain(e.name.removePrefix(KEYRING))

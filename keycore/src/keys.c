@@ -27,12 +27,10 @@ JNIEXPORT jlong JNICALL Java_dev_antite_keys_KeyCore_keyImport(JNIEnv *env, jcla
         fail(env, BAD_ARGS, "a key is 64 bytes");
         return 0;
     }
-    if (table_new(&at, &h) != 0) {
-        fail(env, NO_MEMORY, "the key table is full");
-    } else {
-        (*env)->GetByteArrayRegion(env, raw, 0, KEY, (jbyte *) at);
-    }
+    int err = table_new(&at, &h);
+    if (err == 0) (*env)->GetByteArrayRegion(env, raw, 0, KEY, (jbyte *) at);
     (*env)->SetByteArrayRegion(env, raw, 0, KEY, (const jbyte *) zero);
+    if (err != 0) fail(env, err, "the key table is full");
     return h;
 }
 

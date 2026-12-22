@@ -8,8 +8,23 @@ internal fun MediaVault.Item.pickerType(): String {
     val type = mime.substringBefore(';').trim().lowercase()
     if (type.isEmpty() || type == "application/octet-stream" || type == "text/plain") {
         document()?.let { return it.type }
+        if (type != "text/plain") when (name.substringAfterLast('.', "").lowercase()) {
+            "jpg", "jpeg" -> return "image/jpeg"
+            "png" -> return "image/png"
+            "webp" -> return "image/webp"
+            "gif" -> return "image/gif"
+            "heic" -> return "image/heic"
+            "mp4" -> return "video/mp4"
+            "webm" -> return "video/webm"
+            "mkv" -> return "video/x-matroska"
+        }
     }
     return type.takeIf { '/' in it && it != "vnd.android.document/directory" } ?: "application/octet-stream"
+}
+
+internal fun MediaVault.Item.hasPickerPreview(): Boolean {
+    val type = pickerType()
+    return type.startsWith("image/") || type.startsWith("video/") || type == VaultDocument.PDF.type
 }
 
 internal fun MediaVault.Item.document(): VaultDocument? {

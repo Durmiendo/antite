@@ -1,0 +1,5 @@
+headers = tabs.h
+headerFilter = tabs.h
+package = dev.antite.tabs
+staticLibraries = libantite_tabs.a
+linkerOpts.linux = -ldl -lpthread -lm

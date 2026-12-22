@@ -25,6 +25,19 @@ class VaultFileTest {
 
     private fun data(size: Int) = ByteArray(size).also { Random(size.toLong()).nextBytes(it) }
 
+    @Test
+    fun failedHeaderReleasesOutputAndKey() {
+        var closed = false
+        val out = object : java.io.OutputStream() {
+            override fun write(b: Int) = throw IOException("header")
+            override fun close() { closed = true }
+        }
+        val slot = keyOf(key)
+        assertThrows(IOException::class.java) { VaultFile.writer(out, Cipher256.AES, slot) }
+        assertTrue(closed)
+        assertTrue(slot.closed)
+    }
+
     private fun write(plain: ByteArray, cipher: Cipher256 = Cipher256.AES, name: String = "f.enc"): File {
         val f = File(tmp.root, name)
         VaultFile.writer(f.outputStream(), cipher, keyOf(key)).use { out ->

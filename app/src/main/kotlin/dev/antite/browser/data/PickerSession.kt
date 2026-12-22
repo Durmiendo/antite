@@ -5,11 +5,14 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.CancellationSignal
 import android.os.Handler
+import android.os.ParcelFileDescriptor
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.DocumentsContract
 import dev.antite.browser.lang.catching
+import dev.antite.browser.platform.PickerPreview
 import dev.antite.browser.platform.ReadDescriptor
 import dev.antite.keys.KeyRing
 import dev.antite.keys.VaultFile
@@ -67,13 +70,53 @@ internal class PickerSession(private val app: Context) : AutoCloseable {
         }
     }
 
-    @Synchronized
-    fun open(id: String): android.os.ParcelFileDescriptor {
+    private fun resolve(id: String): Pair<MediaVault.Item, VaultIndex.Index> {
         if (!valid()) throw FileNotFoundException()
         val contents = readIndex()
         val item = contents.items.firstOrNull { ids[it.id] == id } ?: throw FileNotFoundException()
-        val key = keys.withKey(KeyRing.VAULT) { VaultIndex.fileKey(it, item.id, contents.keys[item.id]) }
-        val descriptor = ReadDescriptor(VaultFile.Reader(disk, File(dir, "${item.id}.enc"), key), ::valid)
+        return item to contents
+    }
+
+    private fun key(item: MediaVault.Item, contents: VaultIndex.Index) =
+        keys.withKey(KeyRing.VAULT) { VaultIndex.fileKey(it, item.id, contents.keys[item.id]) }
+
+    @Synchronized
+    private fun reader(item: MediaVault.Item, contents: VaultIndex.Index): VaultFile.Reader {
+        if (!valid()) throw FileNotFoundException()
+        return VaultFile.Reader(disk, File(dir, "${item.id}.enc"), key(item, contents))
+    }
+
+    @Synchronized
+    fun open(id: String): ParcelFileDescriptor {
+        val (item, contents) = resolve(id)
+        return expose(ReadDescriptor(reader(item, contents), ::valid))
+    }
+
+    fun thumbnail(id: String, size: Int, signal: CancellationSignal?): ParcelFileDescriptor {
+        val (item, contents) = synchronized(this) { resolve(id) }
+        if (!item.hasPickerPreview()) throw FileNotFoundException()
+        val cached = synchronized(this) {
+            if (!valid()) throw FileNotFoundException()
+            if (disk.exists(VaultCore.previewFile(dir, item))) catching {
+                key(item, contents).use { VaultCore.preview(disk, dir, item).read(it) }
+            }.getOrNull() else null
+        }
+        val bytes = cached ?: catching {
+            PickerPreview.render(app, item.pickerType(), size, signal) { reader(item, contents) }
+        }.getOrElse {
+            signal?.throwIfCanceled()
+            throw FileNotFoundException("preview unavailable").apply { initCause(it) }
+        }
+        return expose(ReadDescriptor(bytes) { valid() && signal?.isCanceled != true }, signal)
+    }
+
+    @Synchronized
+    private fun expose(descriptor: ReadDescriptor, signal: CancellationSignal? = null): ParcelFileDescriptor {
+        if (!valid() || signal?.isCanceled == true) {
+            descriptor.close()
+            signal?.throwIfCanceled()
+            throw FileNotFoundException()
+        }
         readers.removeAll { it.released }
         readers.add(descriptor)
         return descriptor.open(app)

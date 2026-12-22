@@ -3,7 +3,9 @@ package dev.antite.browser.data
 import android.app.AuthenticationRequiredException
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.res.AssetFileDescriptor
 import android.database.MatrixCursor
+import android.graphics.Point
 import android.os.CancellationSignal
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
@@ -56,7 +58,11 @@ class VaultDocuments : DocumentsProvider() {
                 Document.COLUMN_MIME_TYPE -> item?.pickerType() ?: Document.MIME_TYPE_DIR
                 Document.COLUMN_SIZE -> item?.size
                 Document.COLUMN_LAST_MODIFIED -> item?.time
-                Document.COLUMN_FLAGS -> if (item == null) Document.FLAG_DIR_BLOCKS_OPEN_DOCUMENT_TREE else 0
+                Document.COLUMN_FLAGS -> when {
+                    item == null -> Document.FLAG_DIR_BLOCKS_OPEN_DOCUMENT_TREE
+                    item.hasPickerPreview() -> Document.FLAG_SUPPORTS_THUMBNAIL
+                    else -> 0
+                }
                 else -> null
             }
         })
@@ -86,6 +92,13 @@ class VaultDocuments : DocumentsProvider() {
             }
             setNotificationUri(app.contentResolver, DocumentsContract.buildChildDocumentsUri("${app.packageName}.vaultdocs", "root"))
         }
+    }
+
+    override fun openDocumentThumbnail(id: String, sizeHint: Point, signal: CancellationSignal?): AssetFileDescriptor {
+        signal?.throwIfCanceled()
+        val session = PickerSession.active() ?: throw FileNotFoundException()
+        val fd = session.thumbnail(id, maxOf(sizeHint.x, sizeHint.y), signal)
+        return AssetFileDescriptor(fd, 0, AssetFileDescriptor.UNKNOWN_LENGTH)
     }
 
     override fun openDocument(id: String, mode: String, signal: CancellationSignal?): android.os.ParcelFileDescriptor {

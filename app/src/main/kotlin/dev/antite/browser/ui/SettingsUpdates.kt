@@ -1,6 +1,7 @@
 package dev.antite.browser.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -19,6 +20,8 @@ import dev.antite.browser.engine.DebugAddress
 import dev.antite.browser.engine.EngineUpdates
 import dev.antite.browser.engine.Engines
 import dev.antite.browser.engine.EngineStore
+import dev.antite.browser.engine.ShellInstaller
+import dev.antite.browser.engine.UpdateDownloads
 import dev.antite.browser.engine.SourceException
 import dev.antite.browser.engine.Sources
 import dev.antite.browser.l10n.T
@@ -36,7 +39,7 @@ internal class UpdateInfo(
     val active: String?, val activeFrom: String?,
     val pending: String?, val pendingFrom: String?,
     val previous: String?, val previousFrom: String?,
-    val lastCheck: Long, val lastError: String?, val available: String?, val shell: Int,
+    val lastCheck: Long, val lastError: String?, val available: String?, val shell: Int, val cached: Boolean,
 )
 
 internal fun from(origin: String?) = if (origin == null) "" else T.updatesOrigin(origin = origin)
@@ -47,32 +50,39 @@ internal fun UpdatesPage(b: Browser, nav: Nav) {
     var revision by remember { mutableIntStateOf(0) }
     val debugEnabled = remember(revision) { EngineUpdates.debugEnabled(ctx) }
     var busy by remember { mutableStateOf<String?>(null) }
-    var shellBusy by remember { mutableStateOf<String?>(null) }
-    val info by produceState<UpdateInfo?>(null, revision) {
+    val shellProgress by UpdateDownloads.shellState.progress.collectAsState()
+    val engineProgress by UpdateDownloads.engineState.progress.collectAsState()
+    val session by ShellInstaller.session.collectAsState()
+    val downloading = shellProgress != null || engineProgress != null
+    val info by produceState<UpdateInfo?>(null, revision, downloading, session) {
         value = withContext(Dispatchers.IO) {
             val store = Engines.store(ctx)
             val st = EngineUpdates.state(ctx)
             val a = store.active()
             val p = store.pending()
             val prev = store.previous()
+            val shell = st.getInt("shellAvailable", 0)
+            if (shell > BuildConfig.VERSION_CODE && !downloading) ShellInstaller.restoreSession(ctx)
             UpdateInfo(
                 a?.let(store::version), a?.let { EngineUpdates.origin(ctx, it) },
                 p?.let(store::version), p?.let { EngineUpdates.origin(ctx, it) },
                 prev?.let(store::version), prev?.let { EngineUpdates.origin(ctx, it) },
                 st.getLong("lastCheck", 0), st.getString("lastError", null), st.getString("available", null),
-                st.getInt("shellAvailable", 0),
+                shell, shell > BuildConfig.VERSION_CODE && !downloading && ShellInstaller.cached(ctx, shell),
             )
         }
     }
     fun checkNow() = ctx.lifecycleScope.launch {
+        if (busy != null) return@launch
         busy = T.updatesChecking
-        val r = withContext(Dispatchers.IO) { catching { EngineUpdates.check(ctx) } }
+        val r = b.engineNews.manualCheck()
         busy = null
         revision++
         val offer = r.getOrNull()?.engine
         when {
             r.isFailure -> b.toast(T.updatesCheckFailed)
-            offer == null -> if (r.getOrNull()?.shell == null) b.toast(T.updatesNone)
+            r.getOrNull()?.shell != null -> Unit
+            offer == null -> b.toast(T.updatesNone)
             else -> b.confirm(T.updatesEngineConfirm(version = offer.entry.version, source = offer.source.name,
                 size = (offer.size + 512 * 1024) / (1024 * 1024)), T.actionDownload) {
                 busy = T.updatesDownloading
@@ -103,12 +113,18 @@ internal fun UpdatesPage(b: Browser, nav: Nav) {
         }
         if (i.shell > BuildConfig.VERSION_CODE) {
             item(key = "shell") {
-                SettingRow(T.updatesShell, shellBusy ?: T.updatesShellSummary(version = i.shell),
-                    onClick = {
-                        if (shellBusy == null) {
-                            shellBusy = T.updatesDownloading
-                            b.engineNews.updateShell({ shellBusy = T.updatesDownloadingPercent(percent = it) }) { shellBusy = null }
-                        }
+                val percent = shellProgress
+                val summary = when {
+                    session != null -> T.updatesShellWaiting
+                    percent != null -> T.updatesDownloadingPercent(percent = percent)
+                    else -> T.updatesShellSummary(version = i.shell)
+                }
+                SettingRow(if (i.cached || session != null) T.updatesShellInstall else T.updatesShell, summary,
+                    onClick = when {
+                        downloading || busy != null -> null
+                        session?.confirmation != null -> ({ ShellInstaller.confirm(ctx) })
+                        session != null -> null
+                        else -> ({ b.engineNews.updateShell() })
                     })
             }
         }
@@ -117,13 +133,15 @@ internal fun UpdatesPage(b: Browser, nav: Nav) {
                 i.lastCheck == 0L -> T.updatesNeverChecked
                 else -> T.updatesLastCheck(time = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,
                     java.text.DateFormat.SHORT).format(java.util.Date(i.lastCheck))) + when {
-                    i.available != null -> T.updatesLastAvailable(version = i.available)
                     i.shell > BuildConfig.VERSION_CODE -> T.updatesLastShell
+                    i.available != null -> T.updatesLastAvailable(version = i.available)
                     i.lastError != null -> T.updatesLastError(reason = i.lastError)
                     else -> T.updatesLastNone
                 }
             }
-            SettingRow(T.updatesCheckNow, busy ?: last, onClick = { if (busy == null) checkNow() })
+            val progress = engineProgress?.let { T.updatesDownloadingPercent(percent = it) }
+            SettingRow(T.updatesCheckNow, progress ?: busy ?: last,
+                onClick = if (busy != null || downloading || session != null) null else ({ checkNow() }))
         }
         section(T.updatesHow)
         item(key = "auto") {
@@ -150,6 +168,7 @@ internal fun UpdatesPage(b: Browser, nav: Nav) {
             })
         }
         nav(nav, T.updatesSources, Sources.enabled(ctx).joinToString(", ") { it.name }) { SourcesPage(b, it) }
+        reviewSettings(b, nav)
         section(T.updatesInstalled)
         item(key = "shellVersion") { SettingRow("Antite ${BuildConfig.VERSION_NAME}", T.updatesShellBuild(code = BuildConfig.VERSION_CODE)) }
         item(key = "active") { SettingRow("${b.engine.info.type} ${i.active ?: b.engine.info.version}", T.updatesRunning(origin = from(i.activeFrom))) }

@@ -72,3 +72,5 @@ sources-fingerprint-confirm =
     Compare it with the fingerprint the publisher has published. Add the source?
 sources-note = A source is the address of an engine list and its publisher's key. An engine is installed only if the list is signed with that key. Updates come only from the update source; the other sources can be checked by hand on their page
 sources-disabled = Off
+updates-shell-install = Install { -brand }
+updates-shell-waiting = Waiting for installation confirmation in Android

@@ -4,12 +4,15 @@ import dev.antite.keys.Cipher256
 import dev.antite.keys.CoreKey
 import dev.antite.keys.CrashDisk
 import dev.antite.keys.Crashes
+import dev.antite.operations.Boundary
+import dev.antite.operations.Stages
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.io.IOException
 
 class TabMoveCrashTest {
     private val root = File("/app/files")
@@ -123,5 +126,45 @@ class TabMoveCrashTest {
         assertTrue(writer.save(listOf(snapshot("-", other), snapshot("work", id)), after, id) {})
         val destination = TabStore(disk, root, { key }, { Cipher256.XCHACHA }, warn = { m, e -> throw AssertionError(m, e) }).load(names)
         assertEquals(after, destination.tabs.associate { it.tab.id to HistoryStore.nameOf(it.tab.category) })
+    }
+
+    @Test
+    fun interruptedPlanReopensAtPublicationBoundary() = CoreKey.random().use { key ->
+        for (move in listOf(false, true)) {
+            val trace = mutableListOf<Pair<String, Boundary>>()
+            fun run(cut: Int): TabId {
+                val disk = CrashDisk()
+                val initial = listOf(snapshot("-", id), snapshot("work", other))
+                val before = mapOf(id to "-", other to "work")
+                assertTrue(writer(disk, key).save(initial, before, id) {})
+                var index = 0
+                val writer = TabWrites(disk, dir, { key }, { Cipher256.XCHACHA }, { _, _ -> }) {
+                    Stages(probe = { path, edge ->
+                        if (cut < 0) trace.add(path.last() to edge)
+                        if (index++ == cut) throw IOException("cut")
+                    })
+                }
+                writer.remember("-", setOf(id))
+                writer.remember("work", setOf(other))
+                val result = if (move) {
+                    writer.save(listOf(snapshot("-", other), snapshot("work", id)), mapOf(id to "work", other to "-"), id) {}
+                } else {
+                    writer.save(listOf(snapshot("-", TabId(3))), mapOf(TabId(3) to "-"), null) {}
+                }
+                assertEquals(cut < 0, result)
+                val loaded = TabStore(disk, root, { key }, { Cipher256.XCHACHA }).load(names)
+                assertEquals(2, loaded.tabs.size)
+                assertEquals(2, loaded.tabs.map { it.tab.id }.distinct().size)
+                assertFalse(disk.exists(File(dir, ".tabs-commit")))
+                return loaded.tabs.single { it.tab.category == null }.tab.id
+            }
+            val replacement = if (move) other else TabId(3)
+            assertEquals(replacement, run(-1))
+            val commit = trace.indexOf("publish" to Boundary.After)
+            assertTrue(commit > 0)
+            for (cut in trace.indices) {
+                assertEquals(trace[cut].toString(), if (cut < commit) id else replacement, run(cut))
+            }
+        }
     }
 }

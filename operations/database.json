@@ -1,0 +1,6 @@
+{
+  "Prepare": ["open"],
+  "Execute": ["perform"],
+  "Commit": ["publish"],
+  "Finalize": ["finish"]
+}

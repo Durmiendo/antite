@@ -1,5 +1,7 @@
 package dev.antite.browser.data
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.pdf.PdfDocument
 import android.system.ErrnoException
 import android.text.Spanned
@@ -7,6 +9,7 @@ import android.text.style.URLSpan
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.antite.browser.platform.DocumentPdf
+import dev.antite.browser.platform.PickerPreview
 import dev.antite.browser.platform.ReadDescriptor
 import dev.antite.browser.platform.markdown
 import dev.antite.browser.platform.staticHtml
@@ -117,10 +120,39 @@ class MediaVaultTest {
             pdf.close()
         }
         val item = addFile(v, "test.pdf", bytes.toByteArray())
+        val preview = PickerPreview.render(context, item.pickerType(), 150, null) { v.reader(item) }
+        val firstPage = BitmapFactory.decodeByteArray(preview, 0, preview.size)
+        assertEquals(150, firstPage.width)
+        assertEquals(200, firstPage.height)
+        firstPage.recycle()
         DocumentPdf(context, v.reader(item)).use {
             assertEquals(2, it.count)
             assertEquals(600, it.page(1, 600).width)
         }
+    }
+
+    @Test
+    fun pickerScalesImageAndRevokesThumbnailReads() {
+        val v = vault()
+        val out = java.io.ByteArrayOutputStream()
+        val image = Bitmap.createBitmap(1024, 512, Bitmap.Config.ARGB_8888)
+        image.compress(Bitmap.CompressFormat.PNG, 100, out)
+        image.recycle()
+        val item = addFile(v, "test.png", out.toByteArray())
+        val jpeg = PickerPreview.render(context, item.pickerType(), 256, null) { v.reader(item) }
+        val bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
+        assertEquals(256, bitmap.width)
+        assertEquals(128, bitmap.height)
+        bitmap.recycle()
+        var unlocked = true
+        ReadDescriptor(jpeg) { unlocked }.use {
+            val part = ByteArray(10)
+            assertEquals(10, it.onRead(3, 10, part))
+            assertArrayEquals(jpeg.copyOfRange(3, 13), part)
+            unlocked = false
+            assertThrows(ErrnoException::class.java) { it.onRead(0, 10, part) }
+        }
+        assertTrue(jpeg.all { it == 0.toByte() })
     }
 
     @Test

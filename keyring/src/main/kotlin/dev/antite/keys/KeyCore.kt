@@ -18,6 +18,8 @@ object KeyCore {
     // Whether the pages holding keys are locked in memory, so never written to swap. False when the system refused.
     @JvmStatic
     external fun memoryLocked(): Boolean
+    @JvmStatic
+    external fun probeMemory(): Int
 
     @JvmStatic
     external fun random(out: ByteArray)

@@ -1,12 +1,19 @@
 package dev.antite.browser.data
 
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertSame
-import org.junit.Test
+import kotlin.test.assertNull
+import kotlin.test.assertSame
+import kotlin.test.Test
 
 class NextAfterCloseTest {
+    private class Entry(
+        override val id: TabId,
+        override val incognito: Boolean,
+        override val parentId: TabId?,
+        override val lastUsed: Long,
+    ) : SelectableTab
+
     private fun tab(id: Long, incognito: Boolean = false, parent: Long = 0L, used: Long = 0L) =
-        Tab(TabId(id), incognito).apply { parentId = parent.takeIf { it != 0L }?.let(::TabId); lastUsed = used }
+        Entry(TabId(id), incognito, parent.takeIf { it != 0L }?.let(::TabId), used)
 
     @Test
     fun theOpenerComesFirst() {

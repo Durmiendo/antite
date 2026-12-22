@@ -1,6 +1,6 @@
 package dev.antite.browser.data
 
-internal class StoredEntryIds(private val now: () -> Long) {
+class StoredEntryIds(private val now: () -> Long) {
     private var last = 0L
 
     fun next(used: Collection<Long>): Long {

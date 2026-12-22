@@ -10,7 +10,7 @@ data class DownloadSubfolder private constructor(val parts: List<String>) {
         fun parse(input: String): DownloadSubfolder? {
             val parts = input.trim().split('/').map(String::trim)
             if (parts.size > 12 || parts.any { part ->
-                    part.isEmpty() || part == "." || part == ".." || part.length > 100 || part.toByteArray().size > 240 ||
+                    part.isEmpty() || part == "." || part == ".." || part.length > 100 || part.encodeToByteArray().size > 240 ||
                         part.any { it.isISOControl() || it in "\\:*?\"<>|" }
                 }) return null
             return DownloadSubfolder(parts)

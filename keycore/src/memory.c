@@ -238,7 +238,10 @@ JNIEXPORT jboolean JNICALL Java_dev_antite_keys_KeyCore_aesHardware(JNIEnv *env,
 JNIEXPORT jboolean JNICALL Java_dev_antite_keys_KeyCore_memoryLocked(JNIEnv *env, jclass cls) {
     (void) env;
     (void) cls;
-    return pool_locked && !table_unlocked ? JNI_TRUE : JNI_FALSE;
+    pthread_mutex_lock(&table);
+    jboolean locked = pool_locked && !table_unlocked ? JNI_TRUE : JNI_FALSE;
+    pthread_mutex_unlock(&table);
+    return locked;
 }
 
 JNIEXPORT jlong JNICALL Java_dev_antite_keys_KeyCore_keyCount(JNIEnv *env, jclass cls) {

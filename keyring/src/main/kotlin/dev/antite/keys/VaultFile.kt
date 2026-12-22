@@ -67,7 +67,11 @@ object VaultFile {
 
     // Encrypts what is written; the file is complete only after close(), which closes the key too.
     fun writer(out: OutputStream, cipher: Cipher256, key: CoreKey): OutputStream {
-        out.write(header(cipher))
+        try {
+            out.write(header(cipher))
+        } catch (e: Throwable) {
+            key.use { out.use { throw e } }
+        }
         return object : OutputStream() {
             private val buf = ByteArray(CHUNK)
             private var filled = 0
@@ -145,9 +149,8 @@ object VaultFile {
                 cipher = head(h).cipher
                 length = plainLength(raf.length, cipher)
                 chunks = if (length == 0L) 1 else 1 + (length - 1) / CHUNK
-            } catch (e: Exception) {
-                close()
-                throw e
+            } catch (e: Throwable) {
+                use { throw e }
             }
         }
 

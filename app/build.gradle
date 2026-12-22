@@ -19,7 +19,7 @@ android {
         testInstrumentationRunnerArguments notPackage: 'dev.antite.browser.e2etools'
         // One APK for every ABI Mozilla builds GeckoView for; the shell's own native code is tiny.
         ndk { abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64' }
-        externalNativeBuild { cmake { arguments '-DANDROID_STL=none' } }
+        externalNativeBuild { cmake { arguments '-DANDROID_STL=none', '-DANTITE_TABS=ON' } }
         def publisherKey = rootProject.file('keys/publisher.pub.pem').readLines().findAll { !it.startsWith('-----') }.join('')
         buildConfigField 'String', 'PUBLISHER_KEY', "\"$publisherKey\""
         buildConfigField 'String', 'ENGINE_INDEX_URL', "\"$engineIndexUrl\""
@@ -32,6 +32,7 @@ android {
     testOptions {
         unitTests.all {
             dependsOn ':keyring:hostKeyCore'
+            inputs.file(project(':keyring').layout.buildDirectory.file('keycore-host/libkeycore.so'))
             systemProperty 'antite.keycore', project(':keyring').layout.buildDirectory.file('keycore-host/libkeycore.so').get().asFile.path
             jvmArgs '--enable-native-access=ALL-UNNAMED'
         }
@@ -39,6 +40,10 @@ android {
 
     // The golden files of the formats, read on the device by KeyCoreDeviceTest.
     sourceSets { androidTest { resources.srcDirs += '../keyring/src/test/resources' } }
+    sourceSets {
+        test.kotlin.srcDir 'src/storageTest/kotlin'
+        androidTest.kotlin.srcDir 'src/storageTest/kotlin'
+    }
 
     // The native key core (keycore/, decision 0013).
     ndkVersion '29.0.14206865'
@@ -111,6 +116,8 @@ configurations {
 dependencies {
     implementation project(':engine-api')
     implementation project(':keyring')
+    implementation project(':operations')
+    implementation project(':browser-core')
     // GeckoView's own dependencies stay in the shell; GeckoView itself comes with the engine package.
     implementation 'org.jetbrains.kotlin:kotlin-stdlib:2.4.21'
     implementation 'androidx.annotation:annotation:1.11.0'

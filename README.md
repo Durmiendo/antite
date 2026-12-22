@@ -51,6 +51,7 @@ You need JDK 17 and the Android SDK with the `android-37.2` platform. Put the SD
 (`sdk.dir=...`).
 
 ```
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 ./gradlew :app:assembleDebug               # shell APK, app/build/outputs/apk/debug/
 ./gradlew :engine-gecko:adapterPackage     # engine adapter, engine-gecko/build/outputs/engine/
 ```
@@ -64,6 +65,8 @@ otherwise they come out unsigned.
 ## Tests
 
 ```
+./gradlew :browser-core:jvmTest :browser-core:linuxX64Test
+cargo test --locked --manifest-path browser-core/redb/Cargo.toml --target-dir build/tabs-rust
 ./gradlew :app:testDebugUnitTest           # JVM tests
 ./gradlew :app:assembleDebugAndroidTest    # instrumented tests, run with adb shell am instrument
 ```

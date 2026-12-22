@@ -6,8 +6,10 @@ import androidx.lifecycle.repeatOnLifecycle
 import dev.antite.browser.engine.EngineUpdates
 import dev.antite.browser.engine.Engines
 import dev.antite.browser.engine.Offer
+import dev.antite.browser.engine.ShellInstaller
 import dev.antite.browser.engine.ShellOffer
 import dev.antite.browser.engine.UpdateDownloads
+import dev.antite.browser.engine.Updates
 import dev.antite.browser.l10n.T
 import dev.antite.browser.lang.catching
 import dev.antite.browser.service.DownloadService
@@ -22,9 +24,11 @@ class EngineNews(private val b: Browser) {
 
         // Per process, not per activity: a recreated activity must not ask again.
         private var asked = false
+        private var checking = false
     }
 
     private val ctx = b.activity
+    internal val review = ReviewNews(b)
 
     // Intervals shorter than JobScheduler allows are kept while the browser is on screen.
     fun pollWhileOpen() = ctx.lifecycleScope.launch {
@@ -42,10 +46,27 @@ class EngineNews(private val b: Browser) {
         }
     }
 
+    suspend fun manualCheck(): Result<Updates> {
+        checking = true
+        try {
+            val result = withContext(Dispatchers.IO) { catching { EngineUpdates.check(ctx) } }
+            result.getOrNull()?.let {
+                if (it.shell != null || it.engine != null) asked = true
+            }
+            return result
+        } finally {
+            checking = false
+        }
+    }
+
     fun onResume() = ctx.lifecycleScope.launch {
+        review.offer()
         val st = EngineUpdates.state(ctx)
         val store = Engines.store(ctx)
-        val (notice, active) = withContext(Dispatchers.IO) { store.takeNotice() to store.active()?.let(store::version) }
+        val (notice, active) = withContext(Dispatchers.IO) {
+            if (st.getInt("shellAvailable", 0) > BuildConfig.VERSION_CODE) ShellInstaller.restoreSession(ctx)
+            store.takeNotice() to store.active()?.let(store::version)
+        }
         val seen = st.getString("seenVersion", null)
         if (active != null && active != seen) st.edit().putString("seenVersion", active).apply()
         val parts = notice?.split(' ')
@@ -57,8 +78,12 @@ class EngineNews(private val b: Browser) {
         }
         showIndexExpired()
         val shell = st.getInt("shellAvailable", 0)
-        if (!asked && shell > BuildConfig.VERSION_CODE && System.currentTimeMillis() >= st.getLong("postponed.shell$shell", 0)) {
+        if (asked || checking || UpdateDownloads.shellState.busy || ShellInstaller.session.value != null || UpdateDownloads.engineState.busy) return@launch
+        if (shell > BuildConfig.VERSION_CODE && System.currentTimeMillis() >= st.getLong("postponed.shell$shell", 0)) {
+            val cached = withContext(Dispatchers.IO) { ShellInstaller.cached(ctx, shell) }
+            if (asked || checking || UpdateDownloads.shellState.busy || ShellInstaller.session.value != null) return@launch
             asked = true
+            if (cached) return@launch
             b.show(UiDialog.Message(T.shellOfferTitle,
                 T.shellOfferText(version = shell),
                 buttons = listOf(
@@ -106,23 +131,40 @@ class EngineNews(private val b: Browser) {
         install(offer)
     }
 
-    // Without a progress callback nothing on screen shows the download, so a message does.
-    fun updateShell(progress: ((Int) -> Unit)? = null, done: () -> Unit = {}) = ctx.lifecycleScope.launch {
-        if (progress == null) b.toast(T.shellDownloading)
-        val r = withContext(Dispatchers.IO) { catching { EngineUpdates.check(ctx).shell } }
-        val offer = r.getOrNull()
-        if (offer == null) {
-            done()
-            return@launch b.toast(T.shellUpdateFailed(reason = r.exceptionOrNull()?.message ?: T.shellUpdateGone))
-        }
-        installShell(offer, progress ?: {}, done)
-    }
+    fun updateShell() = startShell(null, {}, {})
 
-    fun installShell(offer: ShellOffer, progress: (Int) -> Unit = {}, done: () -> Unit = {}) =
-        UpdateDownloads.shell(ctx, offer, progress) { status, error ->
+    fun installShell(offer: ShellOffer, progress: (Int) -> Unit, done: () -> Unit) =
+        startShell(offer, progress, done)
+
+    private fun startShell(request: ShellOffer?, progress: (Int) -> Unit, done: () -> Unit) = ctx.lifecycleScope.launch {
+        val state = UpdateDownloads.shellState
+        if (ShellInstaller.session.value != null || !state.begin()) {
             done()
-            if (status == DownloadService.FAILED) b.toast(T.shellUpdateFailed(reason = error?.message))
+            return@launch
         }
+        asked = true
+        var queued = false
+        try {
+            val result = withContext(Dispatchers.IO) { catching { request ?: EngineUpdates.check(ctx).shell } }
+            val offer = result.getOrNull()
+            if (offer == null) {
+                b.toast(T.shellUpdateFailed(reason = result.exceptionOrNull()?.message ?: T.shellUpdateGone))
+                return@launch
+            }
+            EngineUpdates.cancelNotification(ctx, EngineUpdates.NOTIFY_SHELL)
+            UpdateDownloads.shell(ctx, offer, progress) { status, error ->
+                state.finish()
+                done()
+                if (status == DownloadService.FAILED) b.toast(T.shellUpdateFailed(reason = error?.message))
+            }
+            queued = true
+        } finally {
+            if (!queued) {
+                state.finish()
+                done()
+            }
+        }
+    }
 
     fun install(offer: Offer, progress: (Int) -> Unit = {}, done: () -> Unit = {}) =
         UpdateDownloads.engine(ctx, offer, progress) { status, error ->

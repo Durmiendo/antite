@@ -1,0 +1,25 @@
+plugins {
+    id 'org.jetbrains.kotlin.multiplatform'
+}
+
+kotlin {
+    jvm {
+        compilerOptions {
+            jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+        }
+    }
+    linuxX64()
+    sourceSets {
+        commonTest.dependencies {
+            implementation kotlin('test')
+        }
+    }
+}
+
+def verified = layout.buildDirectory.dir('verified')
+def verifyPlans = tasks.register('verifyPlans', Exec) {
+    inputs.files('verify.py', 'import.json', 'Import.tla', 'Concurrent.tla', 'database.json', 'Database.tla', 'tabs.json', 'Tabs.tla')
+    outputs.dir(verified.map { it.dir('kotlin') })
+    commandLine 'python3', 'verify.py', verified.get().asFile
+}
+kotlin.sourceSets.commonMain.kotlin.srcDir(verifyPlans)

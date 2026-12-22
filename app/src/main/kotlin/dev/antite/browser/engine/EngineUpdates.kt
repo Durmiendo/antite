@@ -157,6 +157,8 @@ object EngineUpdates {
             .putString("lastError", found.errors.joinToString("\n").ifEmpty { null })
             .putString("available", result?.entry?.version)
             .putInt("shellAvailable", found.shell?.version ?: 0)
+            .putString("shellHash", found.shell?.apk?.sha256)
+            .putLong("shellSize", found.shell?.apk?.size ?: -1)
             // Kept through a failed connection: only an answer from the source says whether its index is alive.
             .apply { if (found.expiredAt > 0) putLong(EXPIRED, found.expiredAt) else if (found.errors.isEmpty()) remove(EXPIRED) }
             .commit()
@@ -257,10 +259,12 @@ object EngineUpdates {
             return
         }
         // A shell is installed by the system installer, which always asks the user.
-        updates.shell?.let {
+        ShellInstaller.restoreSession(context)
+        updates.shell?.takeUnless { UpdateDownloads.shellState.busy || ShellInstaller.session.value != null || ShellInstaller.cached(context, it.version) }?.let {
             notify(context, NOTIFY_SHELL, T.updatesShellAvailable, T.updatesShellAvailableText(version = it.version))
         }
         val offer = updates.engine ?: return
+        if (UpdateDownloads.engineState.busy || installing != null) return
         if (settings(context).getInt(INSTALL, INSTALL_ASK) != INSTALL_AUTO) {
             notify(context, NOTIFY_ENGINE, T.updatesEngineAvailable, T.updatesEngineAvailableText(version = offer.entry.version))
             return
@@ -270,9 +274,15 @@ object EngineUpdates {
             scheduleDownload(context)
             return
         }
-        val task = UpdateDownloads.engineTask(context, offer)
-        if (DownloadService.runHere(context, task) == DownloadService.FAILED) {
-            state(context).edit().putString("lastError", T.updatesDownloadFailed(reason = task.error?.message)).commit()
+        if (!UpdateDownloads.engineState.begin()) return
+        try {
+            if (newerThanInstalled(context, offer) == null) return
+            val task = UpdateDownloads.engineTask(context, offer)
+            if (DownloadService.runHere(context, task) == DownloadService.FAILED) {
+                state(context).edit().putString("lastError", T.updatesDownloadFailed(reason = task.error?.message)).commit()
+            }
+        } finally {
+            UpdateDownloads.engineState.finish()
         }
     }
 }

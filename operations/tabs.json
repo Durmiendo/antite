@@ -1,0 +1,6 @@
+{
+  "Prepare": ["prepare"],
+  "Execute": ["stage"],
+  "Commit": ["publish"],
+  "Finalize": ["cleanup"]
+}

@@ -5,6 +5,7 @@ import dev.antite.keys.Cipher256
 import dev.antite.keys.CrashDevice
 import dev.antite.keys.CrashDisk
 import dev.antite.keys.Crashes
+import dev.antite.keys.Disk
 import dev.antite.keys.KeyRing
 import dev.antite.keys.replace
 import dev.antite.keys.readAll
@@ -13,7 +14,10 @@ import dev.antite.keys.keyOf
 import dev.antite.keys.VaultFile
 import dev.antite.keys.Ciphers
 import dev.antite.keys.fastKdf
+import dev.antite.operations.Boundary
+import dev.antite.operations.Stages
 import java.io.File
+import java.io.IOException
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -49,7 +53,7 @@ class VaultCrashTest {
     private fun withFiles(vararg names: String): (CrashDisk) -> CrashDevice = { d ->
         val device = CrashDevice(d)
         val c = opened(d, device)
-        for (n in names) c.store(content.getValue(n).inputStream(), c.begin(item(c, n)))
+        for (n in names) c.store(item(c, n)) { content.getValue(n).inputStream() }
         device
     }
 
@@ -107,9 +111,118 @@ class VaultCrashTest {
     }
 
     @Test
+    fun shortSourceCannotPublishAnEntry() {
+        val disk = CrashDisk()
+        val device = withFiles("a")(disk)
+        val c = opened(disk, device)
+        val expected = item(c, "b").copy(size = 3000)
+        org.junit.Assert.assertThrows(IOException::class.java) {
+            c.store(expected) { ByteArray(2999).inputStream() }
+        }
+        assertEquals(setOf("a"), listed(disk, device, "short input").keys)
+    }
+
+    @Test
+    fun movingAlwaysLeavesAtLeastOneCompleteCopy() = Crashes.everywhere(
+        setup = { disk -> withFiles("b")(disk) to booleanArrayOf(true) },
+        action = { disk, (device, original) ->
+            val c = opened(disk, device)
+            val bytes = content.getValue("a")
+            c.store(item(c, "a"), { bytes.size.toLong() }, {
+                disk.step()
+                original[0] = false
+                disk.step()
+                true
+            }) { bytes.inputStream() }
+        },
+        check = { disk, (device, original), finished, where ->
+            val files = listed(disk, device, where)
+            assertHolds(files, files.keys + "b", where)
+            assertTrue(where, original[0] || "a" in files)
+            if (finished) assertFalse(where, original[0])
+            assertNoStrays(disk, device, where)
+        },
+    )
+
+    @Test
+    fun repeatedIdCannotEraseAnExistingFile() {
+        val disk = CrashDisk()
+        val device = withFiles("a")(disk)
+        val c = opened(disk, device)
+        org.junit.Assert.assertThrows(IOException::class.java) {
+            c.store(c.items.single()) { content.getValue("b").inputStream() }
+        }
+        assertHolds(listed(disk, device, "duplicate"), listOf("a"), "duplicate")
+    }
+
+    @Test
+    fun lockAndReopenAfterVerificationKeepsSource() {
+        val disk = CrashDisk()
+        val device = withFiles("a")(disk)
+        val c = opened(disk, device)
+        val stages = Stages { path, edge ->
+            if (path.last() == "verify" && edge == Boundary.After) {
+                c.close()
+                c.open()
+            }
+        }
+        org.junit.Assert.assertThrows(IOException::class.java) {
+            c.store(item(c, "b"), { 3000L }, { error("must not delete") }, stages) {
+                content.getValue("b").inputStream()
+            }
+        }
+        assertEquals(setOf("a"), listed(disk, device, "reopen").keys)
+    }
+
+    @Test
+    fun failureInsideSecondChunkDiscardsOnlyTheNewFile() {
+        val disk = CrashDisk()
+        val device = withFiles("b")(disk)
+        val c = opened(disk, device)
+        var writes = 0
+        val stages = Stages { path, edge ->
+            if (path.last() == "write" && edge == Boundary.After && ++writes == 2) throw IOException("write")
+        }
+        org.junit.Assert.assertThrows(IOException::class.java) {
+            c.store(item(c, "a"), stages = stages) { content.getValue("a").inputStream() }
+        }
+        assertEquals(listOf("Import", "Execute", "copy", "write"), stages.failure)
+        assertEquals(setOf("b"), listed(disk, device, "write").keys)
+        assertNoStrays(disk, device, "write")
+    }
+
+    @Test
+    fun uncertainIndexRenameKeepsBothFilesAndBlocksStaleWrites() {
+        for (cut in CrashDisk.Cut.entries) {
+            val disk = CrashDisk()
+            val device = withFiles("a")(disk)
+            disk.settle()
+            val failing = object : Disk by disk {
+                override fun rename(from: File, to: File) {
+                    disk.rename(from, to)
+                    if (to == File(dir, "index.box")) throw IOException("after rename")
+                }
+            }
+            val c = VaultCore(failing, dir, ring(disk, device), { error("legacy") }, { Cipher256.XCHACHA },
+                { false }, { message, error -> throw AssertionError(message, error) }).apply { open() }
+            val next = item(c, "b")
+            org.junit.Assert.assertThrows(IOException::class.java) {
+                c.store(next, { 3000L }, { error("must not delete") }) { content.getValue("b").inputStream() }
+            }
+            assertTrue(disk.exists(c.file(next)))
+            assertTrue(c.unreadable)
+            org.junit.Assert.assertThrows(IOException::class.java) { c.save() }
+            disk.restart(cut)
+            val got = listed(disk, device, cut.name)
+            assertHolds(got, got.keys + "a", cut.name)
+            if (cut == CrashDisk.Cut.KILL) assertTrue("b" in got)
+        }
+    }
+
+    @Test
     fun addingAFile() = Crashes.everywhere(
         setup = withFiles("a"),
-        action = { d, device -> opened(d, device).let { c -> c.store(content.getValue("b").inputStream(), c.begin(item(c, "b"))) } },
+        action = { d, device -> opened(d, device).let { c -> c.store(item(c, "b")) { content.getValue("b").inputStream() } } },
         check = { d, device, finished, where ->
             val got = listed(d, device, where)
             assertHolds(got, if (finished) listOf("a", "b") else got.keys, where)
@@ -128,7 +241,7 @@ class VaultCrashTest {
         disk.replace(index, damaged)
         val vault = core(disk, device, warn = { _, _ -> }).apply { open() }
         assertTrue(vault.unreadable)
-        org.junit.Assert.assertThrows(java.io.IOException::class.java) { vault.save() }
+        org.junit.Assert.assertThrows(IOException::class.java) { vault.save() }
         assertTrue(disk.exists(vault.file(item)))
         assertArrayEquals(damaged, disk.readAll(index))
     }

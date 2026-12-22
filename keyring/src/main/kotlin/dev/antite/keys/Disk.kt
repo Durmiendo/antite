@@ -59,7 +59,7 @@ fun Disk.Handle.readFully(pos: Long, b: ByteArray) {
     var done = 0
     while (done < b.size) {
         val n = read(pos + done, b, done, b.size - done)
-        if (n < 0) throw DiskException.Failed("file ends early")
+        if (n <= 0) throw DiskException.Failed("file ended early or read made no progress")
         done += n
     }
 }
@@ -105,7 +105,12 @@ fun Disk.syncTree(dir: File) {
 
 // Written from the start of a new or emptied file. sync = true makes close() put it on the disk first.
 fun Disk.output(f: File, sync: Boolean): OutputStream {
-    val h = open(f, Disk.Open.WRITE).also { it.truncate(0) }
+    val h = open(f, Disk.Open.WRITE)
+    try {
+        h.truncate(0)
+    } catch (e: Throwable) {
+        h.use { throw e }
+    }
     return object : OutputStream() {
         private var pos = 0L
         private var closed = false

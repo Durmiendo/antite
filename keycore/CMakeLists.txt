@@ -67,7 +67,7 @@ elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
     set(ARCH_SOURCES ${SODIUM_ARM64})
 endif()
 
-add_library(keycore SHARED src/memory.c src/ciphers.c src/keys.c ${SODIUM_SOURCES} ${ARCH_SOURCES} ${BEARSSL_SOURCES})
+add_library(keycore SHARED src/memory.c src/ciphers.c src/keys.c src/diagnostics.c ${SODIUM_SOURCES} ${ARCH_SOURCES} ${BEARSSL_SOURCES})
 
 if(NOT ANDROID)
     find_package(Threads REQUIRED)
@@ -117,3 +117,7 @@ if(KEYCORE_FAULTS)
 endif()
 
 set_target_properties(keycore PROPERTIES LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/exports.map)
+
+if(ANTITE_TABS)
+    include(../browser-core/redb/tabs.cmake)
+endif()

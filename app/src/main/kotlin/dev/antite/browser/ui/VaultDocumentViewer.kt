@@ -34,6 +34,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import dev.antite.browser.data.ReviewToggle
 import dev.antite.browser.Browser
 import dev.antite.browser.data.FORMATTING_LIMIT
 import dev.antite.browser.data.MediaVault
@@ -97,7 +98,7 @@ private fun TextDocument(b: Browser, item: MediaVault.Item, kind: VaultDocument,
         }.onFailure { error = T.vaultDocumentError }
     }
     val content = text
-    val wrap = kind != VaultDocument.TXT || b.prefs.bool("vaultWrap", true)
+    val wrap = kind != VaultDocument.TXT || b.prefs.bool(ReviewToggle.Wrap.key, ReviewToggle.Wrap.default)
     when {
         error != null -> Text(error.orEmpty(), color = p.text)
         content == null -> CircularProgressIndicator(color = p.accent)

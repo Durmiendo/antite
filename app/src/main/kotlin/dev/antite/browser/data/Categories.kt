@@ -20,19 +20,19 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
-class TabCategory(val id: CategoryId, name: String, color: Int, icon: String?, protectDownloads: Boolean = false, locked: Boolean = false) {
-    var name by mutableStateOf(name)
-    var color by mutableStateOf(color)
+class TabCategory(override val id: CategoryId, name: String, color: Int, icon: String?, protectDownloads: Boolean = false, locked: Boolean = false) : SessionCategory {
+    override var name by mutableStateOf(name)
+    override var color by mutableStateOf(color)
     // File name under files/categories, or null for no icon.
-    var icon by mutableStateOf(icon)
+    override var icon by mutableStateOf(icon)
     // Files downloaded from its tabs go straight to the secure storage and never show in downloads.
-    var protectDownloads by mutableStateOf(protectDownloads)
+    override var protectDownloads by mutableStateOf(protectDownloads)
     // Its tabs show only after the device unlock, like locked incognito tabs.
-    var locked by mutableStateOf(locked)
-    var closeMode by mutableStateOf(CategoryCloseMode.STRICT)
-    var downloadSubfolder by mutableStateOf<DownloadSubfolder?>(null)
+    override var locked by mutableStateOf(locked)
+    override var closeMode by mutableStateOf(CategoryCloseMode.STRICT)
+    override var downloadSubfolder by mutableStateOf<DownloadSubfolder?>(null)
     // A container id: new tabs of the category open in it.
-    var container by mutableStateOf<ContainerId?>(null)
+    override var container by mutableStateOf<ContainerId?>(null)
 }
 
 // The user's tab categories, in strip order.
@@ -109,12 +109,7 @@ class Categories(private val context: Context, private val prefs: Prefs) {
 
     fun move(c: TabCategory, delta: Int) {
         if (loadError != null) return
-        val i = list.indexOf(c)
-        val j = i + delta
-        if (i < 0 || j !in list.indices) return
-        list.removeAt(i)
-        list.add(j, c)
-        save()
+        if (list.moveCategory(c, delta)) save()
     }
 
     // Copies the picked image next to the browser's data and returns its file name; runs off the main thread.

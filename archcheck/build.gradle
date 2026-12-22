@@ -22,7 +22,7 @@ dependencies {
 tasks.withType(Test).configureEach {
     systemProperty "antite.repo", rootProject.projectDir.path
     inputs.files(fileTree(rootProject.projectDir) {
-        include 'app/src/main/**/*.kt', 'keyring/src/main/**/*.kt', 'engine-*/src/main/**/*.kt', 'keycore/src/**/*.c'
+        include 'browser-core/src/commonMain/**/*.kt', 'app/src/main/**/*.kt', 'keyring/src/main/**/*.kt', 'engine-*/src/main/**/*.kt', 'keycore/src/**/*.c'
     })
     inputs.file("baseline.txt")
 }

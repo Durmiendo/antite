@@ -2,6 +2,7 @@ package dev.antite.browser.ui
 
 import android.net.Uri
 import androidx.compose.runtime.Composable
+import dev.antite.browser.data.ReviewToggle
 import dev.antite.browser.Browser
 import dev.antite.browser.FormField
 import dev.antite.browser.R
@@ -16,7 +17,7 @@ import dev.antite.engine.BackgroundService
 
 internal fun securityPage(b: Browser) = SettingsPage(T.settingsSecurity) { nav ->
     toggle(b, T.privacyHttpsOnly,
-        T.privacyHttpsOnlySummary, "httpsOnly", false, true)
+        T.privacyHttpsOnlySummary, ReviewToggle.Https.key, ReviewToggle.Https.default, ReviewToggle.Https.engine)
     b.engine.backgroundServices.firstOrNull { it.id == BackgroundService.SAFE_BROWSING }?.let { sb ->
         toggle(b, T.privacySafeBrowsing,
             T.privacySafeBrowsingSummary,
@@ -26,6 +27,7 @@ internal fun securityPage(b: Browser) = SettingsPage(T.settingsSecurity) { nav -
     section(T.privacyStorageKeys)
     page(b, nav, vaultSettingsPage(b), null)
     page(b, nav, keysPage(b), keysSummary(b))
+    nav(nav, T.deviceTitle, T.deviceSummary) { DevicePage(b, it) }
 }
 
 internal fun privacyPage(b: Browser) = SettingsPage(T.settingsPrivacy) { nav ->

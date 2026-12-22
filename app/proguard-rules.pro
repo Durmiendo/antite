@@ -13,3 +13,4 @@
 # GeckoView classes come with the engine, the shell manifest only names them.
 -dontwarn org.mozilla.**
 -dontwarn java.beans.**
+-keep class dev.antite.browser.data.RedbBridge { *; }

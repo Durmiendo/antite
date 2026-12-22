@@ -17,6 +17,26 @@ class RealDiskTest {
     private val root get() = File(tmp.root, "data").apply { mkdirs() }
     private val outside get() = File(tmp.root, "outside").apply { mkdirs() }
 
+    @Test
+    fun failedTruncateClosesTheHandle() {
+        val real = RealDisk(root)
+        var closed = false
+        val disk = object : Disk by real {
+            override fun open(f: File, mode: Disk.Open): Disk.Handle {
+                val handle = real.open(f, mode)
+                return object : Disk.Handle by handle {
+                    override fun truncate(size: Long) = throw DiskException.Failed("truncate")
+                    override fun close() {
+                        handle.close()
+                        closed = true
+                    }
+                }
+            }
+        }
+        assertThrows(DiskException.Failed::class.java) { disk.output(File(root, "import"), sync = true) }
+        assertTrue(closed)
+    }
+
     // Gecko keeps a link named "lock" in its profile, pointing nowhere real.
     @Test
     fun aFolderWithLinksIsDeletedWithoutFollowingThem() {

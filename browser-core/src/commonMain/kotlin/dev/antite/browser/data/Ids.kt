@@ -1,5 +1,7 @@
 package dev.antite.browser.data
 
+import kotlin.jvm.JvmInline
+
 // Ids that cannot be passed for one another (decision 0017); at run time each is the bare value inside it.
 
 // A category id names its history log and its key file, so it is checked to be a plain file name part.

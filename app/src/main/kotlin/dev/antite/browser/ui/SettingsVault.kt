@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import dev.antite.browser.data.ReviewToggle
 import dev.antite.browser.Browser
 import dev.antite.browser.LockedStart
 import dev.antite.browser.FormField
@@ -41,7 +42,7 @@ internal fun vaultSettingsPage(b: Browser) = SettingsPage(T.vaultTitle) { nav ->
             T.vaultLockAfter(minutes = it)
         })
     infoToggle(b, T.vaultDeleteOriginal, T.vaultDeleteOriginalSummary, "vaultDeleteOriginal", true)
-    toggle(b, T.vaultWrap, null, "vaultWrap", true, false)
+    toggle(b, T.vaultWrap, null, ReviewToggle.Wrap.key, ReviewToggle.Wrap.default, ReviewToggle.Wrap.engine)
     item(key = "toggle:vaultPicker") {
         SwitchRow(T.vaultPicker, T.vaultPickerInfo, b.prefs.bool(PickerSession.PREF, false)) { enabled ->
             b.prefs.edit { putBoolean(PickerSession.PREF, enabled) }

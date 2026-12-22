@@ -137,7 +137,29 @@ internal fun InputStream.readPrefix(length: Int): ByteArray {
     return bytes
 }
 
+internal fun verifiedFile(file: File, artifact: Artifact): Boolean {
+    if (!file.isFile || file.length() != artifact.size) return false
+    val digest = MessageDigest.getInstance("SHA-256")
+    try {
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                digest.update(buffer, 0, n)
+            }
+        }
+    } catch (e: IOException) {
+        return false
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) } == artifact.sha256
+}
+
 fun downloadVerified(fetcher: Fetcher, a: Artifact, to: File, progress: (Long) -> Unit): File {
+    if (verifiedFile(to, a)) {
+        progress(a.size)
+        return to
+    }
     var last: Exception? = null
     for (url in a.urls) {
         var reporting = false

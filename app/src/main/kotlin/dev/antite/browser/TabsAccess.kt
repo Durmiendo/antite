@@ -9,6 +9,7 @@ import dev.antite.browser.data.Entry
 import dev.antite.browser.data.Site
 import dev.antite.browser.data.fallbackTab
 import dev.antite.browser.data.Tab
+import dev.antite.browser.data.restoreTabs
 import dev.antite.browser.data.TabStore
 import dev.antite.browser.l10n.T
 import dev.antite.browser.lang.catching
@@ -29,7 +30,7 @@ object LockedStart {
 }
 
 internal fun Browser.createTabStore() = TabStore(
-    Secure.disk(activity), activity.filesDir, { categoryKeys.key(it) }, { Secure.cipher(activity) }, Secure.LastTab,
+    Secure.disk(activity), activity.filesDir, { categoryKeys.key(it) }, { Secure.cipher(activity) }, Secure.LastTab, redb = true,
 ).also { store -> store.onSaveFailure = { main.post { toast(T.tabsSaveFailed) } } }
 
 private val Browser.lockedStart get() = prefs.int(LockedStart.PREF, LockedStart.PASSWORD)
@@ -41,14 +42,12 @@ internal fun Browser.tabNames() = listOf(HistoryStore.NONE) + categories.list.ma
 fun Browser.loadAvailableTabs(replacePlaceholder: Boolean = false) {
     moveOldHistory()
     val more = TabTiming.stage("disk") { store.load(tabNames()) }
-    val known = tabs.mapTo(HashSet()) { it.id }
-    val fresh = more.tabs.filter { !containers.deleted(it.tab.container) && known.add(it.tab.id) }
-    for (p in fresh) tabs.add(p.pos.coerceIn(0, tabs.size), p.tab)
-    val placeholder = current?.takeIf { replacePlaceholder && Urls.isBlank(it.url) && fresh.isNotEmpty() }
+    val fresh = restoreTabs(tabs, more.tabs, containers::deleted)
+    val placeholder = current?.takeIf { replacePlaceholder && Urls.isBlank(it.url) && fresh != null }
     if (current == null || placeholder != null) {
         val sel = tabs.firstOrNull { it.id == more.selected } ?: if (categoryToResume != null) {
             fallbackTab(tabs, alwaysNew = false) { !tabLocked(it) }
-        } else fresh.lastOrNull()?.tab ?: tabs.lastOrNull()
+        } else fresh ?: tabs.lastOrNull()
         if (sel != null && sel !== current) switchTo(sel)
         placeholder?.let { if (it !== current) closeTab(it) }
     }

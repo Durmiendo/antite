@@ -62,6 +62,12 @@ fun SettingsScreen(b: Browser, shown: Boolean) {
     val nav = remember(stack) { Nav(stack) }
     var closes by remember { mutableIntStateOf(0) }
     LaunchedEffect(b.settingsOpenCount) {
+        if (b.engineNews.review.request == b.settingsOpenCount) {
+            stack.clear()
+            stack += root
+            nav.push(T.reviewTitle) { ReviewPage(b, it, true) }
+            return@LaunchedEffect
+        }
         b.settingsSite?.let { site ->
             stack.clear()
             stack += Page(site) { SitePage(b, it, site) }

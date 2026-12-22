@@ -3,6 +3,8 @@ package dev.antite.browser.transfer
 import android.database.sqlite.SQLiteDatabase
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import dev.antite.browser.data.TabStore
+import dev.antite.browser.data.TabBoxes
 import dev.antite.browser.data.SecretBox
 import dev.antite.browser.data.HistoryStore
 import dev.antite.browser.data.Secure
@@ -11,6 +13,7 @@ import dev.antite.keys.BackupCipher
 import dev.antite.keys.Cipher256
 import dev.antite.keys.Ciphers
 import dev.antite.keys.CategoryKeys
+import dev.antite.keys.Disk
 import dev.antite.keys.CoreKey
 import dev.antite.keys.HistoryKeys
 import dev.antite.keys.KeyRing
@@ -163,6 +166,83 @@ class DataTransferTest {
         } finally {
             Secure.Keystore.destroy(key)
         }
+    }
+
+    @Test
+    fun migrationDuringBackupKeepsTheSealedSnapshot() {
+        val disk = Secure.disk(context)
+        val dir = File(src, "files/tabs")
+        val keys = CategoryKeys(disk, File(src, "files/history/keys"),
+            { action -> srcRing.withKey(KeyRing.HISTORY, action) }, { Cipher256.AES })
+        try {
+            val old = TabStore(disk, File(src, "files"), keys::key, { Cipher256.AES })
+            assertEquals(1, old.load(listOf("-")).tabs.size)
+            val legacy = File(dir, "-.tabs")
+            val original = legacy.readBytes()
+            val during = object : Disk by disk {
+                override fun children(dir: File): List<File> {
+                    if (dir == src && legacy.exists()) TabBoxes(disk, legacy.parentFile!!).load("-", keys.key("-"))
+                    return disk.children(dir)
+                }
+            }
+            val out = ByteArrayOutputStream()
+            DataTransfer.export(context, src, out, "secret".toCharArray(), srcRing, during) {}
+            assertFalse(legacy.exists())
+            import(out.toByteArray(), "secret")
+            assertArrayEquals(original, File(dst, "files/tabs/-.tabs").readBytes())
+        } finally {
+            keys.lock()
+        }
+    }
+
+    @Test
+    fun saveWhileStreamingArchiveKeepsOriginalSnapshot() {
+        val disk = Secure.disk(context)
+        val keys = CategoryKeys(disk, File(src, "files/history/keys"),
+            { action -> srcRing.withKey(KeyRing.HISTORY, action) }, { Cipher256.AES })
+        try {
+            val store = TabStore(disk, File(src, "files"), keys::key, { Cipher256.AES }, redb = true)
+            val tab = store.load(listOf("-")).tabs.single().tab
+            val boxes = TabBoxes(disk, File(src, "files/tabs"))
+            val original = boxes.export().getValue("-")
+            val out = ByteArrayOutputStream()
+            var saved = false
+            DataTransfer.export(context, src, out, "secret".toCharArray(), srcRing) {
+                if (!saved) {
+                    tab.url = "https://example.com/after"
+                    saved = kotlinx.coroutines.runBlocking { store.save(listOf(tab), tab).await() }
+                    assertTrue(saved)
+                }
+            }
+            assertTrue(saved)
+            assertFalse(original.contentEquals(boxes.read("-")))
+            import(out.toByteArray(), "secret")
+            assertArrayEquals(original, File(dst, "files/tabs/-.tabs").readBytes())
+        } finally {
+            keys.lock()
+        }
+    }
+
+    @Test
+    fun redbSnapshotTravelsAsSealedCategoryFile() {
+        val disk = Secure.disk(context)
+        fun restore(root: File, ring: KeyRing) {
+            val keys = CategoryKeys(disk, File(root, "files/history/keys"),
+                { action -> ring.withKey(KeyRing.HISTORY, action) }, { Cipher256.AES })
+            try {
+                val store = TabStore(disk, File(root, "files"), keys::key, { Cipher256.AES }, redb = true)
+                assertEquals("https://example.com/", store.load(listOf("-")).tabs.single().tab.url)
+            } finally {
+                keys.lock()
+            }
+        }
+        restore(src, srcRing)
+        val box = TabBoxes(disk, File(src, "files/tabs")).export().getValue("-")
+        import(export("secret"), "secret")
+        assertFalse(File(dst, "files/tabs/sessions.redb").exists())
+        assertArrayEquals(box, File(dst, "files/tabs/-.tabs").readBytes())
+        restore(dst, dstRing)
+        assertFalse(File(dst, "files/tabs/-.tabs").exists())
     }
 
     @Test
